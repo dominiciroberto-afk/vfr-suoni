@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.3 - VFactor Racing
+  VFR SEMAFORO v2.4 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -104,9 +104,17 @@ end
 -- ======= UTILITA' =======
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 
+-- nome del pilota (in CSP driverName non e' una stringa: si usa ac.getDriverName)
+local function nameOf(car)
+  if not car then return '?' end
+  local ok, n = pcall(ac.getDriverName, car.index)
+  if ok and type(n) == 'string' and n ~= '' then return n end
+  return 'Auto ' .. tostring(car.index)
+end
+
 local function isDirector()
   local me = ac.getCar(0)
-  local name = me and me.driverName and me.driverName:upper() or ''
+  local name = me and nameOf(me):upper() or ''
   for d in tostring(DIRECTORS):gmatch('[^,;]+') do
     if name ~= '' and d:upper():match('^%s*(.-)%s*$') == name then return true end
   end
@@ -145,7 +153,7 @@ end
 local function givePenalty(reason, chatText)
   local me = ac.getCar(0)
   if penalty then
-    ac.sendChatMessage('VFR SEMAFORO: ' .. me.driverName .. ' - seconda infrazione (' .. reason:lower() .. ') - DIREZIONE GARA')
+    ac.sendChatMessage('VFR SEMAFORO: ' .. nameOf(me) .. ' - seconda infrazione (' .. reason:lower() .. ') - DIREZIONE GARA')
     return
   end
   penalty = { lap0 = (phase == 'done') and me.lapCount or nil, served = false, inLane = false,
@@ -220,7 +228,7 @@ local function captureGrid()
     if c and c.isConnected and not c.isInPitlane then
       grid[c.sessionID] = {
         pos = c.position:clone(), look = c.look:clone(), side = c.side:clone(),
-        slot = c.racePosition, name = c.driverName,
+        slot = c.racePosition, name = nameOf(c),
       }
       laps[c.sessionID] = { left = false, half = false, back = false }
     end
@@ -253,7 +261,7 @@ local function gridStatus()
       local ok = alignment(c, g)
       if l.back then anyBack = true end
       if l.back and ok then ready = ready + 1
-      else notAligned[#notAligned + 1] = c.driverName end
+      else notAligned[#notAligned + 1] = nameOf(c) end
     end
   end
   return total, ready, anyBack, notAligned
@@ -296,16 +304,16 @@ function script.update(dt)
     elseif penalty.inLane then
       penalty.inLane = false
       if penalty.stopped then
-        ac.sendChatMessage('VFR SEMAFORO: drive through di ' .. me.driverName .. ' NON valido (fermata ai box) - da rifare')
+        ac.sendChatMessage('VFR SEMAFORO: drive through di ' .. nameOf(me) .. ' NON valido (fermata ai box) - da rifare')
       else
         penalty.served = true
-        ac.sendChatMessage('VFR SEMAFORO: drive through scontato da ' .. me.driverName)
+        ac.sendChatMessage('VFR SEMAFORO: drive through scontato da ' .. nameOf(me))
       end
     end
     if not penalty.inLane and not penalty.expired and me.lapCount - penalty.lap0 >= DT_LAPS then
       penalty.expired = true
       ac.sendChatMessage(string.format('VFR SEMAFORO: %s NON ha scontato il drive through entro %d giri - DIREZIONE GARA',
-        me.driverName, DT_LAPS))
+        nameOf(me), DT_LAPS))
     end
   end
 
@@ -349,7 +357,7 @@ function script.update(dt)
           local gc = c and grid[c.sessionID]
           if gc and c.isConnected and gc.slot < g.slot and c.racePosition > me.racePosition
             and not c.isInPitlane and c.speedKmh > SLOW_KMH then
-            names[#names + 1] = c.driverName
+            names[#names + 1] = nameOf(c)
           end
         end
       end
@@ -359,7 +367,7 @@ function script.update(dt)
           ovPenalized = true
           givePenalty('SORPASSO IN FORMAZIONE', string.format(
             'VFR SEMAFORO: %s ha sorpassato %s nel giro di formazione senza restituire la posizione - DRIVE THROUGH dopo il via',
-            me.driverName, table.concat(names, ', ')))
+            nameOf(me), table.concat(names, ', ')))
         end
       else
         ovTimer, ovNames = nil, nil
@@ -388,16 +396,21 @@ function script.update(dt)
 
     if now < outAt then
       -- partenza anticipata: l'auto si muove prima dello spegnimento
-      if not myStopPos and me.speedKmh < 1 then myStopPos = me.position:clone() end
-      if myStopPos and (me.position - myStopPos):length() > 1.0 and not jumpStart then
+      -- riferimento: posizione dell'auto quando si accende la prima luce;
+      -- se in quel momento non era ferma in griglia non viene controllata
+      -- (e' gia' segnalata come non allineata)
+      if now >= seq.startAt and myStopPos == nil then
+        myStopPos = me.speedKmh < 2 and me.position:clone() or false
+      end
+      if myStopPos and (me.position - myStopPos):length() > 1.5 and me.speedKmh > 3 and not jumpStart then
         jumpStart = true
         if not jumpReported then
           jumpReported = true
           if JUMP_PENALTY then
             givePenalty('PARTENZA ANTICIPATA', string.format('VFR SEMAFORO: partenza anticipata di %s - DRIVE THROUGH da scontare entro %d giri',
-              me.driverName, DT_LAPS))
+              nameOf(me), DT_LAPS))
           else
-            ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. me.driverName)
+            ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. nameOf(me))
           end
         end
       end
