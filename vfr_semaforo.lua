@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.0 - VFactor Racing
+  VFR SEMAFORO v2.1 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -11,7 +11,10 @@
      tempo massimo di attesa), parte il semaforo: 5 luci con beep, attesa
      casuale, luci spente = VIA (beep lungo). Il semaforo e' sincronizzato
      per tutti i piloti del server.
-  4) Partenza anticipata: avviso a video + messaggio in chat.
+  4) Partenza anticipata: DRIVE THROUGH automatico (come Real Penalty),
+     annunciato in chat. Va scontato entro DT_LAPS giri: passaggio in pit
+     lane SENZA fermarsi. Se ci si ferma ai box non vale e va rifatto.
+     Se non viene scontato in tempo, segnalazione in chat alla Direzione Gara.
      Piloti non allineati allo spegnimento: segnalati in chat.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
@@ -28,6 +31,8 @@
     MIN_HOLD = 0.4           ; attesa casuale minima a luci accese (secondi)
     MAX_HOLD = 2.5           ; attesa casuale massima a luci accese (secondi)
     AUTO_START = 1           ; 1 = semaforo automatico, 0 = solo dalla Direzione Gara
+    JUMP_PENALTY = 1         ; 1 = drive through per partenza anticipata, 0 = solo avviso
+    DT_LAPS = 3              ; giri entro cui scontare il drive through
     DIRECTORS = 'ROBERTO DOMINICI'
     ADMIN_STEAMID = '76561199084566416'
 
@@ -61,6 +66,8 @@ local MAX_WAIT   = opt('MAX_WAIT', 60)
 local MIN_HOLD   = opt('MIN_HOLD', 0.4)
 local MAX_HOLD   = opt('MAX_HOLD', 2.5)
 local AUTO_START = opt('AUTO_START', 1) == 1
+local JUMP_PENALTY = opt('JUMP_PENALTY', 1) == 1
+local DT_LAPS    = opt('DT_LAPS', 3)
 local DIRECTORS  = opt('DIRECTORS', 'ROBERTO DOMINICI')
 local ADMIN_STEAMID = tostring(opt('ADMIN_STEAMID', '76561199084566416'))
 
@@ -114,9 +121,10 @@ local alignedSince, firstBackAt = nil, nil
 local myStopPos = nil
 local testTime = nil
 local reportDone = false
+local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired }
 
 local function resetAll()
-  phase, grid, laps, seq = 'idle', {}, {}, nil
+  phase, grid, laps, seq, penalty = 'idle', {}, {}, nil, nil
   lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
   alignedSince, firstBackAt, myStopPos, reportDone = nil, nil, nil, false
 end
@@ -255,6 +263,27 @@ function script.update(dt)
   local t = tts()
   local me = ac.getCar(0)
 
+  -- drive through da scontare
+  if penalty and not penalty.served and phase == 'done' then
+    if me.isInPitlane then
+      if not penalty.inLane then penalty.inLane, penalty.stopped = true, false end
+      if me.isInPit or me.speedKmh < 1 then penalty.stopped = true end
+    elseif penalty.inLane then
+      penalty.inLane = false
+      if penalty.stopped then
+        ac.sendChatMessage('VFR SEMAFORO: drive through di ' .. me.driverName .. ' NON valido (fermata ai box) - da rifare')
+      else
+        penalty.served = true
+        ac.sendChatMessage('VFR SEMAFORO: drive through scontato da ' .. me.driverName)
+      end
+    end
+    if not penalty.inLane and not penalty.expired and me.lapCount - penalty.lap0 >= DT_LAPS then
+      penalty.expired = true
+      ac.sendChatMessage(string.format('VFR SEMAFORO: %s NON ha scontato il drive through entro %d giri - DIREZIONE GARA',
+        me.driverName, DT_LAPS))
+    end
+  end
+
   -- prima del via AC
   if t > 0 then
     if phase ~= 'pre' then resetAll(); phase = 'pre' end
@@ -312,7 +341,13 @@ function script.update(dt)
         jumpStart = true
         if not jumpReported then
           jumpReported = true
-          ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. me.driverName)
+          if JUMP_PENALTY then
+            penalty = { lap0 = me.lapCount, served = false, inLane = false, stopped = false, expired = false }
+            ac.sendChatMessage(string.format('VFR SEMAFORO: partenza anticipata di %s - DRIVE THROUGH da scontare entro %d giri',
+              me.driverName, DT_LAPS))
+          else
+            ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. me.driverName)
+          end
         end
       end
     else
@@ -356,7 +391,7 @@ local function displayState()
   local t = tts()
   local me = ac.getCar(0)
 
-  if jumpStart then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
+  if jumpStart and (phase == 'lights' or goTimer > 0) then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
   if goTimer > 0 then return 0, 'VIA!', C_GREEN end
 
   if phase == 'pre' and t <= 15 then
@@ -426,7 +461,37 @@ local function drawPanel(size, lit, label, color, sub)
   end
 end
 
+-- riquadro del drive through (solo per il pilota penalizzato)
+local function drawPenaltyBanner()
+  if not penalty or penalty.served or phase ~= 'done' or goTimer > 0 then return end
+  local s = cfg.scale
+  local size = vec2(BASE_W * s, 56 * s)
+  local sm = sim()
+  if cfg.x < 0 then cfg.x = (sm.windowWidth - size.x) / 2 end
+  local me = ac.getCar(0)
+  local left = math.max(0, DT_LAPS - (me.lapCount - penalty.lap0))
+  local line1, line2, col
+  if penalty.expired then
+    line1, line2, col = 'DRIVE THROUGH NON SCONTATO', 'segnalato alla Direzione Gara', C_ON
+  elseif penalty.inLane then
+    line1, line2, col = 'DRIVE THROUGH IN CORSO', 'non fermarti ai box', C_YELLOW
+  else
+    line1 = 'DRIVE THROUGH - PARTENZA ANTICIPATA'
+    line2 = left <= 1 and 'ENTRA AI BOX IN QUESTO GIRO' or string.format('da scontare entro %d giri', left)
+    col = C_YELLOW
+  end
+  ui.transparentWindow('vfrSemaforoDT', vec2(cfg.x, cfg.y), size, function()
+    ui.drawRectFilled(vec2(0, 0), size, C_PANEL, 8 * s)
+    ui.drawRect(vec2(0, 0), size, col, 8 * s, nil, 2 * s)
+    ui.dwriteDrawTextClipped(line1, 17 * s, vec2(0, 4 * s), vec2(size.x, 30 * s),
+      ui.Alignment.Center, ui.Alignment.Center, false, col)
+    ui.dwriteDrawTextClipped(line2, 13 * s, vec2(0, 30 * s), vec2(size.x, size.y - 4 * s),
+      ui.Alignment.Center, ui.Alignment.Center, false, C_WHITE)
+  end)
+end
+
 function script.drawUI()
+  drawPenaltyBanner()
   local lit, label, color, sub = displayState()
   if lit == nil then return end
 
