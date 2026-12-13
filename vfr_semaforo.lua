@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.5 - VFactor Racing
+  VFR SEMAFORO v2.6 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -45,6 +45,7 @@
 
   Comandi in chat (per tutti, visibili solo a chi li scrive):
     !semaforo test | size 1.2 | volume 70 | muto | reset
+    !semaforo debug  -> mostra cosa legge lo script (griglia, posizioni, avanzamento)
   Comandi Direzione Gara:
     !semaforo via    -> fa partire subito il semaforo
     !semaforo stop   -> annulla la sequenza in corso
@@ -138,6 +139,7 @@ local lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
 local alignedSince, firstBackAt = nil, nil
 local myStopPos = nil
 local testTime = nil
+local debugOn = false
 local reportDone = false
 local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired, reason }
 local ovTimer, ovNames, ovPenalized = nil, nil, false   -- sorpasso nel giro di formazione
@@ -222,34 +224,43 @@ local function amMaster()
 end
 
 -- ======= LOGICA GRIGLIA / GIRO DI FORMAZIONE =======
--- spline "srotolata": le auto in griglia sono appena prima del traguardo (spline ~0.9-0.99)
-local function unwrapSpline(x) if x < 0.5 then return x + 1 else return x end end
-
 local function trackLength()
   local ok, v = pcall(function() return sim().trackLengthM end)
   if ok and type(v) == 'number' and v > 100 then return v end
   return 4500
 end
 
--- la posizione in griglia si calcola dall'ordine delle auto sul tracciato
--- (piu' avanti = posizione migliore), non da racePosition di AC
+-- la posizione in griglia si calcola dalla geometria della griglia:
+-- direzione media delle auto ferme, piu' avanti lungo quella direzione = posizione migliore
+-- (non usa racePosition di AC ne' lo zero della spline)
 local function captureGrid()
   local list = {}
+  local dir = vec3(0, 0, 0)
   for i = 0, sim().carsCount - 1 do
     local c = ac.getCar(i)
     if c and c.isConnected and not c.isInPitlane then
-      list[#list + 1] = { car = c, sp = unwrapSpline(c.splinePosition) }
+      list[#list + 1] = { car = c }
+      dir = dir + c.look
     end
   end
-  table.sort(list, function(a, b) return a.sp > b.sp end)
+  if #list == 0 then return end
+  dir.y = 0
+  if dir:length() < 0.001 then return end
+  dir = dir:normalize()
+  for _, e in ipairs(list) do e.score = e.car.position:dot(dir) end
+  table.sort(list, function(a, b) return a.score > b.score end)
+  local leaderSp = list[1].car.splinePosition
   grid, laps = {}, {}
   for rank, e in ipairs(list) do
     local c = e.car
+    -- avanzamento iniziale relativo al primo in griglia
+    local d = c.splinePosition - leaderSp
+    if d < -0.5 then d = d + 1 elseif d > 0.5 then d = d - 1 end
     grid[c.sessionID] = {
       pos = c.position:clone(), look = c.look:clone(), side = c.side:clone(),
       slot = rank, name = nameOf(c),
     }
-    laps[c.sessionID] = { left = false, half = false, back = false, prog = e.sp, lastSp = c.splinePosition }
+    laps[c.sessionID] = { left = false, half = false, back = false, prog = d, lastSp = c.splinePosition }
   end
 end
 
@@ -671,7 +682,34 @@ local function drawPenaltyBanner()
   end)
 end
 
+-- schermata di controllo: cosa legge lo script (!semaforo debug)
+local function drawDebug()
+  if not debugOn then return end
+  local rows = {}
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    local g = c and grid[c.sessionID]
+    if g then
+      local l = laps[c.sessionID]
+      rows[#rows + 1] = { slot = g.slot, text = string.format('P%-2d %-22s ora P%-2d  prog %+.4f  %s%s%s  %s',
+        g.slot, nameOf(c):sub(1, 22), formationRank(c), l.prog,
+        l.left and 'L' or '-', l.half and 'H' or '-', l.back and 'B' or '-',
+        c.isInPitlane and 'PIT' or '') }
+    end
+  end
+  table.sort(rows, function(a, b) return a.slot < b.slot end)
+  local h = 40 + 18 * math.max(1, #rows)
+  ui.transparentWindow('vfrSemaforoDebug', vec2(20, 200), vec2(520, h), function()
+    ui.drawRectFilled(vec2(0, 0), vec2(520, h), rgbm(0, 0, 0, 0.8), 6)
+    ui.dwriteDrawText(string.format('VFR SEMAFORO DEBUG  fase=%s  t=%.1f  griglia=%d', phase, tts(), #rows), 13, vec2(8, 6), C_YELLOW)
+    for k, r in ipairs(rows) do
+      ui.dwriteDrawText(r.text, 12, vec2(8, 12 + 18 * k), C_WHITE)
+    end
+  end)
+end
+
 function script.drawUI()
+  drawDebug()
   drawPenaltyBanner()
   local lit, label, color, sub = displayState()
   if lit == nil then return end
@@ -708,6 +746,8 @@ ac.onChatMessage(function(message, senderCarIndex)
   elseif arg == 'volume' then
     local v = tonumber(msg:match('volume%s+(%d+)'))
     if v then cfg.volume = clamp(v, 0, 100); cfg.muted = false; playSound(beepPlayer) end
+  elseif arg == 'debug' then
+    debugOn = not debugOn
   elseif arg == 'muto' then
     cfg.muted = not cfg.muted
   elseif arg == 'reset' then
