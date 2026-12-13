@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.2 - VFactor Racing
+  VFR SEMAFORO v2.3 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -16,6 +16,10 @@
      lane SENZA fermarsi. Se ci si ferma ai box non vale e va rifatto.
      Se non viene scontato in tempo, segnalazione in chat alla Direzione Gara.
      Piloti non allineati allo spegnimento: segnalati in chat.
+  5) (v2.3) Posizioni di partenza nel giro di formazione: vietato sorpassare.
+     Chi passa un'auto che parte davanti deve restituire la posizione entro
+     GIVEBACK_SEC secondi, altrimenti DRIVE THROUGH (da scontare dopo il via).
+     Si puo' passare senza penalita' un'auto lenta (sotto SLOW_KMH) o in pit lane.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -33,6 +37,9 @@
     AUTO_START = 1           ; 1 = semaforo automatico, 0 = solo dalla Direzione Gara
     JUMP_PENALTY = 1         ; 1 = drive through per partenza anticipata, 0 = solo avviso
     DT_LAPS = 3              ; giri entro cui scontare il drive through
+    FORM_ORDER = 1           ; 1 = posizioni di partenza obbligatorie nel giro di formazione
+    GIVEBACK_SEC = 10        ; secondi per restituire la posizione
+    SLOW_KMH = 40            ; sotto questa velocita' un'auto si puo' passare
     DIRECTORS = 'ROBERTO DOMINICI'
     ADMIN_STEAMID = '76561199084566416'
 
@@ -68,6 +75,9 @@ local MAX_HOLD   = opt('MAX_HOLD', 2.5)
 local AUTO_START = opt('AUTO_START', 1) == 1
 local JUMP_PENALTY = opt('JUMP_PENALTY', 1) == 1
 local DT_LAPS    = opt('DT_LAPS', 3)
+local FORM_ORDER = opt('FORM_ORDER', 1) == 1
+local GIVEBACK_SEC = opt('GIVEBACK_SEC', 10)
+local SLOW_KMH   = opt('SLOW_KMH', 40)
 local DIRECTORS  = opt('DIRECTORS', 'ROBERTO DOMINICI')
 local ADMIN_STEAMID = tostring(opt('ADMIN_STEAMID', '76561199084566416'))
 
@@ -121,12 +131,26 @@ local alignedSince, firstBackAt = nil, nil
 local myStopPos = nil
 local testTime = nil
 local reportDone = false
-local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired }
+local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired, reason }
+local ovTimer, ovNames, ovPenalized = nil, nil, false   -- sorpasso nel giro di formazione
 
 local function resetAll()
   phase, grid, laps, seq, penalty = 'idle', {}, {}, nil, nil
   lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
   alignedSince, firstBackAt, myStopPos, reportDone = nil, nil, nil, false
+  ovTimer, ovNames, ovPenalized = nil, nil, false
+end
+
+-- assegna il drive through al pilota locale (una sola penalita' per gara)
+local function givePenalty(reason, chatText)
+  local me = ac.getCar(0)
+  if penalty then
+    ac.sendChatMessage('VFR SEMAFORO: ' .. me.driverName .. ' - seconda infrazione (' .. reason:lower() .. ') - DIREZIONE GARA')
+    return
+  end
+  penalty = { lap0 = (phase == 'done') and me.lapCount or nil, served = false, inLane = false,
+    stopped = false, expired = false, reason = reason }
+  ac.sendChatMessage(chatText)
 end
 
 -- errore di allineamento di un'auto rispetto alla sua piazzola
@@ -264,6 +288,7 @@ function script.update(dt)
   local me = ac.getCar(0)
 
   -- drive through da scontare
+  if penalty and phase == 'done' and not penalty.lap0 then penalty.lap0 = me.lapCount end
   if penalty and not penalty.served and phase == 'done' then
     if me.isInPitlane then
       if not penalty.inLane then penalty.inLane, penalty.stopped = true, false end
@@ -313,6 +338,33 @@ function script.update(dt)
 
   if phase == 'formation' then
     updateLaps()
+    if FORM_ORDER then
+      -- controllo sorpassi: solo in movimento, prima del rientro in piazzola
+      local g = grid[me.sessionID]
+      local l = laps[me.sessionID]
+      local names = {}
+      if g and l and not l.back and not me.isInPitlane and elapsed() > 5 then
+        for i = 1, sim().carsCount - 1 do
+          local c = ac.getCar(i)
+          local gc = c and grid[c.sessionID]
+          if gc and c.isConnected and gc.slot < g.slot and c.racePosition > me.racePosition
+            and not c.isInPitlane and c.speedKmh > SLOW_KMH then
+            names[#names + 1] = c.driverName
+          end
+        end
+      end
+      if #names > 0 then
+        ovTimer, ovNames = (ovTimer or 0) + dt, names
+        if ovTimer >= GIVEBACK_SEC and not ovPenalized then
+          ovPenalized = true
+          givePenalty('SORPASSO IN FORMAZIONE', string.format(
+            'VFR SEMAFORO: %s ha sorpassato %s nel giro di formazione senza restituire la posizione - DRIVE THROUGH dopo il via',
+            me.driverName, table.concat(names, ', ')))
+        end
+      else
+        ovTimer, ovNames = nil, nil
+      end
+    end
     local total, ready, anyBack = gridStatus()
     if anyBack and not firstBackAt then firstBackAt = elapsed() end
     local allOk = total > 0 and ready == total
@@ -342,8 +394,7 @@ function script.update(dt)
         if not jumpReported then
           jumpReported = true
           if JUMP_PENALTY then
-            penalty = { lap0 = me.lapCount, served = false, inLane = false, stopped = false, expired = false }
-            ac.sendChatMessage(string.format('VFR SEMAFORO: partenza anticipata di %s - DRIVE THROUGH da scontare entro %d giri',
+            givePenalty('PARTENZA ANTICIPATA', string.format('VFR SEMAFORO: partenza anticipata di %s - DRIVE THROUGH da scontare entro %d giri',
               me.driverName, DT_LAPS))
           else
             ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. me.driverName)
@@ -420,7 +471,14 @@ local function displayState()
     if not g then return 0, 'GIRO DI FORMAZIONE', C_GREEN, counter end
     local l = laps[me.sessionID]
     if me.isInPitlane then return 0, 'PARTENZA DALLA PIT LANE', C_GREY, counter end
-    if not l.back then return 0, 'GIRO DI FORMAZIONE - P' .. g.slot, C_GREEN, counter end
+    if ovNames and not ovPenalized then
+      return 0, string.format('RESTITUISCI LA POSIZIONE  %ds', math.max(0, math.ceil(GIVEBACK_SEC - ovTimer))),
+        C_YELLOW, 'fai passare ' .. table.concat(ovNames, ', ')
+    end
+    if not l.back then
+      local warn = penalty and ('DRIVE THROUGH: ' .. penalty.reason:lower()) or counter
+      return 0, 'GIRO DI FORMAZIONE - P' .. g.slot .. '  (sei P' .. me.racePosition .. ')', C_GREEN, warn
+    end
     local ok, long, lat, angle = alignment(me, g)
     if ok then return 0, 'P' .. g.slot .. '  ALLINEATO - ATTENDI IL SEMAFORO', C_GREEN, counter end
     local hint
@@ -545,7 +603,7 @@ local function drawPenaltyBanner()
   elseif penalty.inLane then
     line1, line2, col = 'DRIVE THROUGH IN CORSO', 'non fermarti ai box', C_YELLOW
   else
-    line1 = 'DRIVE THROUGH  -  PARTENZA ANTICIPATA'
+    line1 = 'DRIVE THROUGH  -  ' .. (penalty.reason or 'PENALITA\'')
     line2 = left <= 1 and 'ENTRA AI BOX IN QUESTO GIRO' or string.format('da scontare entro %d giri', left)
     col = C_YELLOW
   end
