@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.4 - VFactor Racing
+  VFR SEMAFORO v2.5 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -222,31 +222,68 @@ local function amMaster()
 end
 
 -- ======= LOGICA GRIGLIA / GIRO DI FORMAZIONE =======
+-- spline "srotolata": le auto in griglia sono appena prima del traguardo (spline ~0.9-0.99)
+local function unwrapSpline(x) if x < 0.5 then return x + 1 else return x end end
+
+local function trackLength()
+  local ok, v = pcall(function() return sim().trackLengthM end)
+  if ok and type(v) == 'number' and v > 100 then return v end
+  return 4500
+end
+
+-- la posizione in griglia si calcola dall'ordine delle auto sul tracciato
+-- (piu' avanti = posizione migliore), non da racePosition di AC
 local function captureGrid()
+  local list = {}
   for i = 0, sim().carsCount - 1 do
     local c = ac.getCar(i)
     if c and c.isConnected and not c.isInPitlane then
-      grid[c.sessionID] = {
-        pos = c.position:clone(), look = c.look:clone(), side = c.side:clone(),
-        slot = c.racePosition, name = nameOf(c),
-      }
-      laps[c.sessionID] = { left = false, half = false, back = false }
+      list[#list + 1] = { car = c, sp = unwrapSpline(c.splinePosition) }
     end
+  end
+  table.sort(list, function(a, b) return a.sp > b.sp end)
+  grid, laps = {}, {}
+  for rank, e in ipairs(list) do
+    local c = e.car
+    grid[c.sessionID] = {
+      pos = c.position:clone(), look = c.look:clone(), side = c.side:clone(),
+      slot = rank, name = nameOf(c),
+    }
+    laps[c.sessionID] = { left = false, half = false, back = false, prog = e.sp, lastSp = c.splinePosition }
   end
 end
 
+-- avanzamento continuo di ogni auto (giri + spline) dal momento della griglia
 local function updateLaps()
   for i = 0, sim().carsCount - 1 do
     local c = ac.getCar(i)
     local g = c and grid[c.sessionID]
     if g and c.isConnected then
       local l = laps[c.sessionID]
+      local d = c.splinePosition - l.lastSp
+      if d < -0.5 then d = d + 1 elseif d > 0.5 then d = d - 1 end
+      l.prog, l.lastSp = l.prog + d, c.splinePosition
       local dist = (c.position - g.pos):length()
       if not l.left and dist > 30 then l.left = true end
       if l.left and not l.half and c.splinePosition > 0.35 and c.splinePosition < 0.65 then l.half = true end
       if l.half and not l.back and dist < 20 then l.back = true end
     end
   end
+end
+
+-- posizione attuale in pista nel giro di formazione (1 = primo)
+local function formationRank(car)
+  local l = laps[car.sessionID]
+  if not l then return 0 end
+  local rank = 1
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    local lc = c and laps[c.sessionID]
+    if lc and c.isConnected and c.sessionID ~= car.sessionID and not c.isInPitlane and lc.prog > l.prog then
+      rank = rank + 1
+    end
+  end
+  return rank
 end
 
 -- conteggio piloti da attendere e piloti pronti
@@ -355,7 +392,10 @@ function script.update(dt)
         for i = 1, sim().carsCount - 1 do
           local c = ac.getCar(i)
           local gc = c and grid[c.sessionID]
-          if gc and c.isConnected and gc.slot < g.slot and c.racePosition > me.racePosition
+          local lc = laps[c.sessionID]
+          -- sono davanti (di almeno 4 m) a un'auto che parte davanti a me
+          if gc and lc and c.isConnected and gc.slot < g.slot
+            and (l.prog - lc.prog) * trackLength() > 4
             and not c.isInPitlane and c.speedKmh > SLOW_KMH then
             names[#names + 1] = nameOf(c)
           end
@@ -490,7 +530,7 @@ local function displayState()
     end
     if not l.back then
       local warn = penalty and ('DRIVE THROUGH: ' .. penalty.reason:lower()) or counter
-      return 0, 'GIRO DI FORMAZIONE - P' .. g.slot .. '  (sei P' .. me.racePosition .. ')', C_GREEN, warn
+      return 0, 'GIRO DI FORMAZIONE - P' .. g.slot .. '  (sei P' .. formationRank(me) .. ')', C_GREEN, warn
     end
     local ok, long, lat, angle = alignment(me, g)
     if ok then return 0, 'P' .. g.slot .. '  ALLINEATO - ATTENDI IL SEMAFORO', C_GREEN, counter end
