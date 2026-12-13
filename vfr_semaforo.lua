@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.6 - VFactor Racing
+  VFR SEMAFORO v2.7 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -20,6 +20,8 @@
      Chi passa un'auto che parte davanti deve restituire la posizione entro
      GIVEBACK_SEC secondi, altrimenti DRIVE THROUGH (da scontare dopo il via).
      Si puo' passare senza penalita' un'auto lenta (sotto SLOW_KMH) o in pit lane.
+     (v2.7) Un pilota che finisce fuori pista nel giro di formazione perde la
+     protezione della posizione: chi lo passa non deve restituirgliela.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -274,6 +276,11 @@ local function updateLaps()
       local d = c.splinePosition - l.lastSp
       if d < -0.5 then d = d + 1 elseif d > 0.5 then d = d - 1 end
       l.prog, l.lastSp = l.prog + d, c.splinePosition
+      -- fuori pista (3 o piu' ruote fuori) durante il giro di formazione
+      if not l.off and phase == 'formation' then
+        local ok, w = pcall(function() return c.wheelsOutside end)
+        if ok and type(w) == 'number' and w >= 3 then l.off = true end
+      end
       local dist = (c.position - g.pos):length()
       if not l.left and dist > 30 then l.left = true end
       if l.left and not l.half and c.splinePosition > 0.35 and c.splinePosition < 0.65 then l.half = true end
@@ -407,7 +414,7 @@ function script.update(dt)
           -- sono davanti (di almeno 4 m) a un'auto che parte davanti a me
           if gc and lc and c.isConnected and gc.slot < g.slot
             and (l.prog - lc.prog) * trackLength() > 4
-            and not c.isInPitlane and c.speedKmh > SLOW_KMH then
+            and not lc.off and not c.isInPitlane and c.speedKmh > SLOW_KMH then
             names[#names + 1] = nameOf(c)
           end
         end
@@ -693,7 +700,7 @@ local function drawDebug()
       local l = laps[c.sessionID]
       rows[#rows + 1] = { slot = g.slot, text = string.format('P%-2d %-22s ora P%-2d  prog %+.4f  %s%s%s  %s',
         g.slot, nameOf(c):sub(1, 22), formationRank(c), l.prog,
-        l.left and 'L' or '-', l.half and 'H' or '-', l.back and 'B' or '-',
+        l.left and 'L' or '-', l.half and 'H' or '-', l.back and 'B' or (l.off and 'O' or '-'),
         c.isInPitlane and 'PIT' or '') }
     end
   end
