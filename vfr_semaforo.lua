@@ -1,30 +1,72 @@
 --[[
-  VFR SEMAFORO v1.1 - VFactor Racing
+  VFR SEMAFORO v2.0 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
-  - 5 colonne di luci rosse: si accendono una al secondo negli ultimi 5 secondi,
-    allo 0 si spengono tutte = VIA
-  - Beep a ogni luce che si accende e beep lungo al VIA (v1.1)
-  - Il pannello compare 15 secondi prima della partenza (solo in Gara)
-  - Avviso "PARTENZA ANTICIPATA" se l'auto si muove prima del via
-  - Spostabile con il mouse (posizione salvata per ogni pilota)
+  NOVITA' 2.0 - GIRO DI FORMAZIONE
+  1) Al via "ufficiale" di Assetto Corsa parte il GIRO DI FORMAZIONE.
+     Lo script memorizza la piazzola di griglia di ogni pilota prima del via.
+  2) Finito il giro, ogni pilota torna nella SUA piazzola: a video vede
+     quanto deve avanzare/arretrare e se e' allineato.
+  3) Quando tutti i piloti in pista sono fermi e allineati (oppure scade il
+     tempo massimo di attesa), parte il semaforo: 5 luci con beep, attesa
+     casuale, luci spente = VIA (beep lungo). Il semaforo e' sincronizzato
+     per tutti i piloti del server.
+  4) Partenza anticipata: avviso a video + messaggio in chat.
+     Piloti non allineati allo spegnimento: segnalati in chat.
 
-  Comandi in chat (visibili solo a chi li scrive):
-    !semaforo test        -> prova del semaforo (sequenza completa)
-    !semaforo size 1.2    -> dimensione (da 0.5 a 2.5)
-    !semaforo volume 70   -> volume dei beep (da 0 a 100)
-    !semaforo muto        -> beep spenti / riaccesi
-    !semaforo reset       -> posizione, dimensione e volume di default
+  NOTA: il giro di formazione viene contato da AC come giro di gara,
+        quindi in ACSM impostate la gara con 1 giro in piu'.
+
+  Opzioni (facoltative) nelle CSP Extra Options dell'evento:
+    [VFR_SEMAFORO]
+    FORMATION_LAP = 1        ; 1 = giro di formazione, 0 = solo semaforo al via AC
+    LONG_TOL = 1.0           ; tolleranza avanti/indietro dalla piazzola (metri)
+    LAT_TOL = 0.8            ; tolleranza laterale (metri)
+    ANGLE_TOL = 6            ; tolleranza angolo dell'auto (gradi)
+    ALIGN_HOLD = 2           ; secondi in cui tutti devono restare allineati
+    MAX_WAIT = 60            ; attesa massima dal rientro del primo pilota (secondi)
+    MIN_HOLD = 0.4           ; attesa casuale minima a luci accese (secondi)
+    MAX_HOLD = 2.5           ; attesa casuale massima a luci accese (secondi)
+    AUTO_START = 1           ; 1 = semaforo automatico, 0 = solo dalla Direzione Gara
+    DIRECTORS = 'ROBERTO DOMINICI'
+    ADMIN_STEAMID = '76561199084566416'
+
+  Comandi in chat (per tutti, visibili solo a chi li scrive):
+    !semaforo test | size 1.2 | volume 70 | muto | reset
+  Comandi Direzione Gara:
+    !semaforo via    -> fa partire subito il semaforo
+    !semaforo stop   -> annulla la sequenza in corso
 ]]
 
--- ======= FILE AUDIO (link raw GitHub dei due WAV) =======
+-- ======= FILE AUDIO =======
 local BEEP_URL = 'https://raw.githubusercontent.com/dominiciroberto-afk/vfr-suoni/main/vfr_semaforo_beep.wav'
 local VIA_URL  = 'https://raw.githubusercontent.com/dominiciroberto-afk/vfr-suoni/main/vfr_semaforo_via.wav'
--- ========================================================
+
+-- ======= CONFIGURAZIONE =======
+local ini = nil
+pcall(function() ini = ac.INIConfig.onlineExtras() end)
+local function opt(key, default)
+  if not ini then return default end
+  local ok, v = pcall(function() return ini:get('VFR_SEMAFORO', key, default) end)
+  if ok and v ~= nil then return v end
+  return default
+end
+
+local FORMATION_LAP = opt('FORMATION_LAP', 1) == 1
+local LONG_TOL   = opt('LONG_TOL', 1.0)
+local LAT_TOL    = opt('LAT_TOL', 0.8)
+local ANGLE_TOL  = opt('ANGLE_TOL', 6)
+local ALIGN_HOLD = opt('ALIGN_HOLD', 2)
+local MAX_WAIT   = opt('MAX_WAIT', 60)
+local MIN_HOLD   = opt('MIN_HOLD', 0.4)
+local MAX_HOLD   = opt('MAX_HOLD', 2.5)
+local AUTO_START = opt('AUTO_START', 1) == 1
+local DIRECTORS  = opt('DIRECTORS', 'ROBERTO DOMINICI')
+local ADMIN_STEAMID = tostring(opt('ADMIN_STEAMID', '76561199084566416'))
 
 local cfg = ac.storage{ x = -1, y = 60, scale = 1.0, volume = 80, muted = false }
 
--- lettori audio
+-- ======= AUDIO =======
 local function newPlayer(url)
   local p = ui.MediaPlayer()
   p:setSource(url)
@@ -42,18 +84,254 @@ local function playSound(player)
   player:play()
 end
 
-local lastLit = 0
+-- ======= UTILITA' =======
+local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 
-local BASE_W, BASE_H = 440, 150
-local SHOW_BEFORE = 15      -- secondi prima del via in cui compare il pannello
-local GO_SHOW_TIME = 2.0    -- secondi in cui resta la scritta VIA dopo la partenza
+local function isDirector()
+  local me = ac.getCar(0)
+  local name = me and me.driverName and me.driverName:upper() or ''
+  for d in tostring(DIRECTORS):gmatch('[^,;]+') do
+    if name ~= '' and d:upper():match('^%s*(.-)%s*$') == name then return true end
+  end
+  local ok, sid = pcall(function() return ac.getUserSteamID() end)
+  return ok and sid ~= nil and tostring(sid) == ADMIN_STEAMID
+end
 
-local goTimer = 0
-local wasBeforeStart = false
-local jumpStart = false
-local testTime = nil        -- conto alla rovescia di prova (secondi), nil = off
+local function sim() return ac.getSim() end
+local function isRace() return sim().raceSessionType == ac.SessionType.Race end
+-- secondi al via AC (>0 prima, <0 dopo)
+local function tts() return sim().timeToSessionStart / 1000 end
+-- tempo sincronizzato con il server: secondi trascorsi dal via AC
+local function elapsed() return -tts() end
 
--- colori
+-- ======= STATO =======
+local phase = 'idle'       -- idle | pre | formation | lights | done
+local grid = {}            -- [sessionID] = { pos, look, side, slot, name }
+local laps = {}            -- [sessionID] = { left, half, back }
+local seq = nil            -- { startAt, hold } sequenza semaforo (tempo elapsed)
+local lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
+local alignedSince, firstBackAt = nil, nil
+local myStopPos = nil
+local testTime = nil
+local reportDone = false
+
+local function resetAll()
+  phase, grid, laps, seq = 'idle', {}, {}, nil
+  lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
+  alignedSince, firstBackAt, myStopPos, reportDone = nil, nil, nil, false
+end
+
+-- errore di allineamento di un'auto rispetto alla sua piazzola
+local function alignment(car, g)
+  local d = car.position - g.pos
+  local long = d:dot(g.look)
+  local lat = d:dot(g.side)
+  local cosA = clamp(car.look:dot(g.look), -1, 1)
+  local angle = math.deg(math.acos(cosA))
+  local ok = math.abs(long) <= LONG_TOL and math.abs(lat) <= LAT_TOL
+    and angle <= ANGLE_TOL and car.speedKmh < 1
+  return ok, long, lat, angle, d:length()
+end
+
+-- ======= MESSAGGI DI RETE (sincronizzazione semaforo) =======
+local function onSequence(cmd, startAt, hold)
+  if cmd == 2 then
+    seq = nil
+    lastLit = 0
+    if phase == 'lights' then phase = 'formation' end
+    alignedSince = nil
+    return
+  end
+  if seq and math.abs(seq.startAt - startAt) < 0.01 then return end
+  seq = { startAt = startAt, hold = hold }
+  phase = 'lights'
+  myStopPos = nil
+  jumpStart, jumpReported = false, false
+end
+
+local seqEvent = ac.OnlineEvent({
+  ac.StructItem.key('vfrSemaforoSeq2'),
+  cmd = ac.StructItem.byte(),
+  startAt = ac.StructItem.float(),
+  hold = ac.StructItem.float(),
+}, function(sender, data)
+  onSequence(data.cmd, data.startAt, data.hold)
+end)
+
+local function broadcastStart()
+  local startAt = elapsed() + 3            -- 3 secondi di "PRONTI"
+  local hold = MIN_HOLD + math.random() * math.max(0, MAX_HOLD - MIN_HOLD)
+  seqEvent{ cmd = 1, startAt = startAt, hold = hold }
+  onSequence(1, startAt, hold)
+end
+
+local function broadcastAbort()
+  seqEvent{ cmd = 2, startAt = 0, hold = 0 }
+  onSequence(2, 0, 0)
+end
+
+-- il "master" e' il pilota connesso con lo slot server piu' basso:
+-- solo lui decide l'avvio automatico (cosi' non partono due sequenze)
+local function amMaster()
+  local mine = ac.getCar(0).sessionID
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    if c and c.isConnected and c.sessionID < mine then return false end
+  end
+  return true
+end
+
+-- ======= LOGICA GRIGLIA / GIRO DI FORMAZIONE =======
+local function captureGrid()
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    if c and c.isConnected and not c.isInPitlane then
+      grid[c.sessionID] = {
+        pos = c.position:clone(), look = c.look:clone(), side = c.side:clone(),
+        slot = c.racePosition, name = c.driverName,
+      }
+      laps[c.sessionID] = { left = false, half = false, back = false }
+    end
+  end
+end
+
+local function updateLaps()
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    local g = c and grid[c.sessionID]
+    if g and c.isConnected then
+      local l = laps[c.sessionID]
+      local dist = (c.position - g.pos):length()
+      if not l.left and dist > 30 then l.left = true end
+      if l.left and not l.half and c.splinePosition > 0.35 and c.splinePosition < 0.65 then l.half = true end
+      if l.half and not l.back and dist < 20 then l.back = true end
+    end
+  end
+end
+
+-- conteggio piloti da attendere e piloti pronti
+local function gridStatus()
+  local total, ready, anyBack, notAligned = 0, 0, false, {}
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    local g = c and grid[c.sessionID]
+    if g and c.isConnected and not c.isInPitlane then
+      total = total + 1
+      local l = laps[c.sessionID]
+      local ok = alignment(c, g)
+      if l.back then anyBack = true end
+      if l.back and ok then ready = ready + 1
+      else notAligned[#notAligned + 1] = c.driverName end
+    end
+  end
+  return total, ready, anyBack, notAligned
+end
+
+local function litCount(t)  -- t = secondi mancanti allo spegnimento luci
+  if t > 5 or t <= 0 then return 0 end
+  return math.max(1, math.min(5, 6 - math.ceil(t)))
+end
+
+-- ======= UPDATE =======
+function script.update(dt)
+  -- modalita' test locale
+  if testTime then
+    testTime = testTime - dt
+    local lit = testTime > 0 and litCount(testTime) or 0
+    if lit > lastLit then playSound(beepPlayer) end
+    if lastLit > 0 and testTime <= 0 then playSound(viaPlayer); goTimer = 2 end
+    lastLit = lit
+    if testTime < -2 then testTime, lastLit = nil, 0 end
+    if goTimer > 0 then goTimer = goTimer - dt end
+    return
+  end
+
+  if not isRace() then
+    if phase ~= 'idle' then resetAll() end
+    return
+  end
+  if goTimer > 0 then goTimer = goTimer - dt end
+
+  local t = tts()
+  local me = ac.getCar(0)
+
+  -- prima del via AC
+  if t > 0 then
+    if phase ~= 'pre' then resetAll(); phase = 'pre' end
+    if FORMATION_LAP then
+      captureGrid()
+    else
+      -- senza giro di formazione: semaforo sul via di AC
+      local lit = litCount(t)
+      if lit > lastLit then playSound(beepPlayer) end
+      lastLit = lit
+      if t < 5 and me.speedKmh > 3 then jumpStart = true end
+    end
+    return
+  end
+
+  -- via di AC appena avvenuto
+  if phase == 'pre' then
+    if FORMATION_LAP then
+      phase = 'formation'
+    else
+      phase = 'done'
+      goTimer = 2
+      playSound(viaPlayer)
+    end
+    lastLit = 0
+  end
+
+  if phase == 'formation' then
+    updateLaps()
+    local total, ready, anyBack = gridStatus()
+    if anyBack and not firstBackAt then firstBackAt = elapsed() end
+    local allOk = total > 0 and ready == total
+    if allOk then alignedSince = alignedSince or elapsed() else alignedSince = nil end
+
+    if AUTO_START and amMaster() then
+      local timeout = firstBackAt and (elapsed() - firstBackAt) >= MAX_WAIT
+      if (alignedSince and elapsed() - alignedSince >= ALIGN_HOLD) or timeout then
+        broadcastStart()
+      end
+    end
+
+  elseif phase == 'lights' and seq then
+    local outAt = seq.startAt + 5 + seq.hold          -- istante luci spente
+    local now = elapsed()
+    local lit = 0
+    if now >= seq.startAt then lit = math.min(5, math.floor(now - seq.startAt) + 1) end
+    if now >= outAt then lit = 0 end
+    if lit > lastLit then playSound(beepPlayer) end
+    lastLit = lit
+
+    if now < outAt then
+      -- partenza anticipata: l'auto si muove prima dello spegnimento
+      if not myStopPos and me.speedKmh < 1 then myStopPos = me.position:clone() end
+      if myStopPos and (me.position - myStopPos):length() > 1.0 and not jumpStart then
+        jumpStart = true
+        if not jumpReported then
+          jumpReported = true
+          ac.sendChatMessage('VFR SEMAFORO: partenza anticipata di ' .. me.driverName)
+        end
+      end
+    else
+      -- VIA
+      phase = 'done'
+      goTimer = 2
+      playSound(viaPlayer)
+      if amMaster() and not reportDone then
+        reportDone = true
+        local _, _, _, notAligned = gridStatus()
+        if #notAligned > 0 then
+          ac.sendChatMessage('VFR SEMAFORO: non allineati al via: ' .. table.concat(notAligned, ', '))
+        end
+      end
+    end
+  end
+end
+
+-- ======= GRAFICA =======
 local C_PANEL   = rgbm(0.05, 0.05, 0.06, 0.92)
 local C_BORDER  = rgbm(0.85, 0.08, 0.08, 1)
 local C_HOUSING = rgbm(0.01, 0.01, 0.01, 1)
@@ -63,77 +341,73 @@ local C_GLOW    = rgbm(1.00, 0.10, 0.05, 0.30)
 local C_WHITE   = rgbm(1, 1, 1, 1)
 local C_GREEN   = rgbm(0.15, 1, 0.3, 1)
 local C_YELLOW  = rgbm(1, 0.8, 0.1, 1)
+local C_GREY    = rgbm(0.75, 0.75, 0.78, 1)
 
--- quante luci accese con t secondi al via: 0 = nessuna, 1..5
-local function litCount(t)
-  if t > 5 or t <= 0 then return 0 end
-  return math.max(1, math.min(5, 6 - math.ceil(t)))
-end
+local BASE_W, BASE_H = 440, 176
 
--- secondi al via (test oppure reale); nil se non siamo in una partenza di gara
-local function secondsToStart()
-  if testTime then return testTime end
-  local sim = ac.getSim()
-  if sim.raceSessionType ~= ac.SessionType.Race then return nil end
-  return sim.timeToSessionStart / 1000
-end
-
-function script.update(dt)
+-- cosa mostrare: luci accese, testo principale, colore, riga secondaria
+local function displayState()
   if testTime then
-    testTime = testTime - dt
-    if testTime < -GO_SHOW_TIME then testTime = nil end
+    if testTime > 5 then return 0, 'PROVA SEMAFORO', C_WHITE end
+    if testTime > 0 then return litCount(testTime), 'VFACTOR RACING', C_WHITE end
+    return 0, 'VIA!', C_GREEN
   end
+  if not isRace() then return nil end
+  local t = tts()
+  local me = ac.getCar(0)
 
-  local t = secondsToStart()
-  if t == nil then
-    wasBeforeStart, jumpStart, goTimer, lastLit = false, false, 0, 0
-    return
-  end
+  if jumpStart then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
+  if goTimer > 0 then return 0, 'VIA!', C_GREEN end
 
-  -- beep a ogni nuova luce accesa
-  local lit = (t > 0) and litCount(t) or 0
-  if lit > lastLit then playSound(beepPlayer) end
-  lastLit = lit
-
-  if t > 0 then
-    wasBeforeStart = true
-    -- partenza anticipata: l'auto si muove prima che le luci si spengano
-    if not testTime and t < 5 and ac.getCar(0).speedKmh > 3 then
-      jumpStart = true
+  if phase == 'pre' and t <= 15 then
+    if FORMATION_LAP then
+      return 0, string.format('GIRO DI FORMAZIONE TRA %d', math.ceil(t)), C_WHITE
     end
-  elseif wasBeforeStart then
-    -- luci spente: VIA
-    wasBeforeStart = false
-    goTimer = GO_SHOW_TIME
-    playSound(viaPlayer)
+    if t > 5 then return 0, string.format('PARTENZA TRA %d', math.ceil(t)), C_WHITE end
+    return litCount(t), 'VFACTOR RACING', C_WHITE
   end
 
-  if goTimer > 0 then goTimer = goTimer - dt end
+  if phase == 'formation' then
+    local g = grid[me.sessionID]
+    local total, ready = gridStatus()
+    local counter = string.format('Allineati %d/%d', ready, total)
+    if not g then return 0, 'GIRO DI FORMAZIONE', C_GREEN, counter end
+    local l = laps[me.sessionID]
+    if me.isInPitlane then return 0, 'PARTENZA DALLA PIT LANE', C_GREY, counter end
+    if not l.back then return 0, 'GIRO DI FORMAZIONE - P' .. g.slot, C_GREEN, counter end
+    local ok, long, lat, angle = alignment(me, g)
+    if ok then return 0, 'P' .. g.slot .. '  ALLINEATO - ATTENDI IL SEMAFORO', C_GREEN, counter end
+    local hint
+    if long < -LONG_TOL then hint = string.format('AVANZA %.1f m', -long)
+    elseif long > LONG_TOL then hint = string.format('ARRETRA %.1f m', long)
+    elseif math.abs(lat) > LAT_TOL then hint = string.format('FUORI LINEA %.1f m', math.abs(lat))
+    elseif angle > ANGLE_TOL then hint = 'RADDRIZZA L\'AUTO'
+    else hint = 'FERMATI' end
+    return 0, 'P' .. g.slot .. '  ' .. hint, C_YELLOW, counter
+  end
+
+  if phase == 'lights' and seq then
+    if elapsed() < seq.startAt then return 0, 'PRONTI...', C_WHITE end
+    return lastLit, 'VFACTOR RACING', C_WHITE
+  end
+  return nil
 end
 
-local function drawPanel(size, t)
+local function drawPanel(size, lit, label, color, sub)
   local s = cfg.scale
-  local lit = (t and t > 0) and litCount(t) or 0
-
-  -- pannello
   ui.drawRectFilled(vec2(0, 0), size, C_PANEL, 10 * s)
   ui.drawRect(vec2(0, 0), size, C_BORDER, 10 * s, nil, 2 * s)
 
-  -- 5 colonne di luci
   local cols, rows = 5, 2
-  local margin = 20 * s
-  local gap = 12 * s
+  local margin, gap = 20 * s, 12 * s
   local colW = (size.x - margin * 2 - gap * (cols - 1)) / cols
-  local colH = 92 * s
-  local top = 12 * s
+  local colH, top = 92 * s, 12 * s
   local radius = math.min(colW, colH / rows) * 0.36
-
   for i = 1, cols do
     local x1 = margin + (i - 1) * (colW + gap)
     ui.drawRectFilled(vec2(x1, top), vec2(x1 + colW, top + colH), C_HOUSING, 8 * s)
     for r = 1, rows do
-      local cy = top + colH * (r - 0.5) / rows
-      local center = vec2(x1 + colW / 2, cy)
+      local center = vec2(x1 + colW / 2, top + colH * (r - 0.5) / rows)
       if i <= lit then
         ui.drawCircleFilled(center, radius * 1.45, C_GLOW, 24)
         ui.drawCircleFilled(center, radius, C_ON, 24)
@@ -143,44 +417,37 @@ local function drawPanel(size, t)
     end
   end
 
-  -- riga di testo in basso
-  local textTop = top + colH + 4 * s
-  local p1, p2 = vec2(0, textTop), vec2(size.x, size.y - 4 * s)
-  local label, color = 'VFACTOR RACING', C_WHITE
-  if jumpStart then
-    label, color = 'PARTENZA ANTICIPATA', C_YELLOW
-  elseif goTimer > 0 or (t and t <= 0) then
-    label, color = 'VIA!', C_GREEN
-  elseif t and t > 5 then
-    label = string.format('PARTENZA TRA %d', math.ceil(t))
+  local y1 = top + colH + 4 * s
+  ui.dwriteDrawTextClipped(label, 17 * s, vec2(0, y1), vec2(size.x, y1 + 30 * s),
+    ui.Alignment.Center, ui.Alignment.Center, false, color)
+  if sub then
+    ui.dwriteDrawTextClipped(sub, 13 * s, vec2(0, y1 + 30 * s), vec2(size.x, size.y - 4 * s),
+      ui.Alignment.Center, ui.Alignment.Center, false, C_GREY)
   end
-  ui.dwriteDrawTextClipped(label, 18 * s, p1, p2, ui.Alignment.Center, ui.Alignment.Center, false, color)
 end
 
 function script.drawUI()
-  local t = secondsToStart()
-  local visible = (t and t <= SHOW_BEFORE and t > -GO_SHOW_TIME) or goTimer > 0
-  if not visible then return end
+  local lit, label, color, sub = displayState()
+  if lit == nil then return end
 
   local s = cfg.scale
   local size = vec2(BASE_W * s, BASE_H * s)
-  local sim = ac.getSim()
-  if cfg.x < 0 then cfg.x = (sim.windowWidth - size.x) / 2 end
+  local sm = sim()
+  if cfg.x < 0 then cfg.x = (sm.windowWidth - size.x) / 2 end
 
   ui.transparentWindow('vfrSemaforo', vec2(cfg.x, cfg.y), size, function()
-    drawPanel(size, t)
-    -- trascinamento con il mouse
+    drawPanel(size, lit, label, color, sub)
     ui.setCursor(vec2(0, 0))
     ui.invisibleButton('vfrSemaforoDrag', size)
     if ui.itemActive() then
       local d = ui.mouseDelta()
-      cfg.x = math.max(0, math.min(sim.windowWidth - size.x, cfg.x + d.x))
-      cfg.y = math.max(0, math.min(sim.windowHeight - size.y, cfg.y + d.y))
+      cfg.x = clamp(cfg.x + d.x, 0, sm.windowWidth - size.x)
+      cfg.y = clamp(cfg.y + d.y, 0, sm.windowHeight - size.y)
     end
   end)
 end
 
--- comandi in chat (solo per chi li scrive)
+-- ======= CHAT =======
 ac.onChatMessage(function(message, senderCarIndex)
   if senderCarIndex ~= 0 then return false end
   local msg = message:lower()
@@ -188,22 +455,21 @@ ac.onChatMessage(function(message, senderCarIndex)
 
   local arg = msg:match('^!semaforo%s+(%S+)')
   if arg == 'test' then
-    testTime, jumpStart, goTimer = 8, false, 0
-    wasBeforeStart, lastLit = false, 0
+    testTime, goTimer, lastLit = 8, 0, 0
   elseif arg == 'size' then
     local v = tonumber(msg:match('size%s+([%d%.]+)'))
-    if v then cfg.scale = math.max(0.5, math.min(2.5, v)) end
+    if v then cfg.scale = clamp(v, 0.5, 2.5) end
   elseif arg == 'volume' then
     local v = tonumber(msg:match('volume%s+(%d+)'))
-    if v then
-      cfg.volume = math.max(0, math.min(100, v))
-      cfg.muted = false
-      playSound(beepPlayer) -- beep di prova
-    end
+    if v then cfg.volume = clamp(v, 0, 100); cfg.muted = false; playSound(beepPlayer) end
   elseif arg == 'muto' then
     cfg.muted = not cfg.muted
   elseif arg == 'reset' then
     cfg.x, cfg.y, cfg.scale, cfg.volume, cfg.muted = -1, 60, 1.0, 80, false
+  elseif arg == 'via' and isDirector() and isRace() and phase == 'formation' then
+    broadcastStart()
+  elseif arg == 'stop' and isDirector() and phase == 'lights' then
+    broadcastAbort()
   end
-  return true -- nasconde il comando dalla chat
+  return true
 end)
