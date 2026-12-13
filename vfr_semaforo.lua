@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.1 - VFactor Racing
+  VFR SEMAFORO v2.2 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -366,25 +366,36 @@ function script.update(dt)
   end
 end
 
--- ======= GRAFICA =======
-local C_PANEL   = rgbm(0.05, 0.05, 0.06, 0.92)
-local C_BORDER  = rgbm(0.85, 0.08, 0.08, 1)
-local C_HOUSING = rgbm(0.01, 0.01, 0.01, 1)
-local C_OFF     = rgbm(0.20, 0.04, 0.04, 1)
-local C_ON      = rgbm(1.00, 0.06, 0.04, 1)
-local C_GLOW    = rgbm(1.00, 0.10, 0.05, 0.30)
+-- ======= GRAFICA (v2.2: nuovo stile gantry F1) =======
 local C_WHITE   = rgbm(1, 1, 1, 1)
-local C_GREEN   = rgbm(0.15, 1, 0.3, 1)
-local C_YELLOW  = rgbm(1, 0.8, 0.1, 1)
-local C_GREY    = rgbm(0.75, 0.75, 0.78, 1)
+local C_GREEN   = rgbm(0.20, 1, 0.40, 1)
+local C_YELLOW  = rgbm(1, 0.78, 0.10, 1)
+local C_GREY    = rgbm(0.70, 0.72, 0.76, 1)
+local C_RED     = rgbm(0.92, 0.08, 0.10, 1)
+local C_ON      = C_RED
 
-local BASE_W, BASE_H = 440, 176
+local BASE_W, BASE_H = 470, 202
 
--- cosa mostrare: luci accese, testo principale, colore, riga secondaria
+-- font in grassetto (se disponibile)
+local FONT_BOLD = nil
+pcall(function() FONT_BOLD = ui.DWriteFont('Segoe UI'):weight(ui.DWriteFont.Weight.Bold) end)
+
+local function text(str, size, p1, p2, color, bold, alignH)
+  if bold and FONT_BOLD then ui.pushDWriteFont(FONT_BOLD) end
+  ui.dwriteDrawTextClipped(str, size, p1, p2, alignH or ui.Alignment.Center, ui.Alignment.Center, false, color)
+  if bold and FONT_BOLD then ui.popDWriteFont() end
+end
+
+-- rettangolo con sfumatura verticale (fallback a tinta unita)
+local function vgrad(p1, p2, top, bottom, rounding)
+  local ok = pcall(function() ui.drawRectFilledMultiColor(p1, p2, top, top, bottom, bottom) end)
+  if not ok then ui.drawRectFilled(p1, p2, bottom, rounding or 0) end
+end
+
 local function displayState()
   if testTime then
     if testTime > 5 then return 0, 'PROVA SEMAFORO', C_WHITE end
-    if testTime > 0 then return litCount(testTime), 'VFACTOR RACING', C_WHITE end
+    if testTime > 0 then return litCount(testTime), 'PRONTI ALLA PARTENZA', C_WHITE end
     return 0, 'VIA!', C_GREEN
   end
   if not isRace() then return nil end
@@ -399,7 +410,7 @@ local function displayState()
       return 0, string.format('GIRO DI FORMAZIONE TRA %d', math.ceil(t)), C_WHITE
     end
     if t > 5 then return 0, string.format('PARTENZA TRA %d', math.ceil(t)), C_WHITE end
-    return litCount(t), 'VFACTOR RACING', C_WHITE
+    return litCount(t), 'PRONTI ALLA PARTENZA', C_WHITE
   end
 
   if phase == 'formation' then
@@ -423,41 +434,99 @@ local function displayState()
 
   if phase == 'lights' and seq then
     if elapsed() < seq.startAt then return 0, 'PRONTI...', C_WHITE end
-    return lastLit, 'VFACTOR RACING', C_WHITE
+    return lastLit, 'PRONTI ALLA PARTENZA', C_WHITE
   end
   return nil
 end
 
+
+-- accensione animata delle luci
+local lampOnAt, drawnLit = {}, 0
+local function lampIntensity(i, lit)
+  local now = os.clock()
+  if lit < drawnLit then lampOnAt = {} end
+  if i <= lit and not lampOnAt[i] then lampOnAt[i] = now end
+  if i > lit then return 0 end
+  return clamp((now - lampOnAt[i]) / 0.12, 0, 1)
+end
+
+local function drawHalo(c, r, k)
+  if k <= 0 then return end
+  for j = 4, 1, -1 do
+    ui.drawCircleFilled(c, r * (1.15 + 0.32 * j), rgbm(1, 0.07, 0.03, 0.06 * k), 32)
+  end
+end
+
+local function drawLamp(c, r, k, s)
+  -- ghiera
+  ui.drawCircleFilled(c, r * 1.2, rgbm(0.015, 0.015, 0.02, 1), 32)
+  ui.drawCircle(c, r * 1.2, rgbm(0.30, 0.30, 0.33, 1), 32, 1.4 * s)
+  -- lente spenta
+  ui.drawCircleFilled(c, r, rgbm(0.11, 0.015, 0.02, 1), 32)
+  ui.drawCircleFilled(c, r * 0.72, rgbm(0.16, 0.025, 0.03, 1), 32)
+  -- lente accesa
+  if k > 0 then
+    ui.drawCircleFilled(c, r, rgbm(0.70, 0.02, 0.03, k), 32)
+    ui.drawCircleFilled(c, r * 0.80, rgbm(1.0, 0.10, 0.06, k), 32)
+    ui.drawCircleFilled(c, r * 0.48, rgbm(1.0, 0.50, 0.38, 0.85 * k), 32)
+  end
+  -- riflesso
+  ui.drawCircleFilled(c + vec2(-r * 0.34, -r * 0.38), r * 0.20, rgbm(1, 1, 1, 0.10 + 0.30 * k), 16)
+end
+
 local function drawPanel(size, lit, label, color, sub)
   local s = cfg.scale
-  ui.drawRectFilled(vec2(0, 0), size, C_PANEL, 10 * s)
-  ui.drawRect(vec2(0, 0), size, C_BORDER, 10 * s, nil, 2 * s)
+  local R = 12 * s
 
+  -- ombra e corpo
+  ui.drawRectFilled(vec2(3 * s, 5 * s), size + vec2(3 * s, 5 * s), rgbm(0, 0, 0, 0.35), R)
+  ui.drawRectFilled(vec2(0, 0), size, rgbm(0.07, 0.07, 0.08, 0.96), R)
+  vgrad(vec2(2 * s, 2 * s), vec2(size.x - 2 * s, size.y * 0.55), rgbm(0.16, 0.16, 0.18, 0.55), rgbm(0.07, 0.07, 0.08, 0))
+  ui.drawRect(vec2(0, 0), size, rgbm(0.32, 0.32, 0.35, 1), R, nil, 1.5 * s)
+
+  -- intestazione
+  local headH = 30 * s
+  text('VFACTOR', 15 * s, vec2(14 * s, 0), vec2(110 * s, headH), C_WHITE, true, ui.Alignment.Start)
+  text('RACING', 15 * s, vec2(98 * s, 0), vec2(200 * s, headH), C_RED, true, ui.Alignment.Start)
+  local tag = phase == 'formation' and 'FORMATION LAP' or 'RACE START'
+  text(tag, 11 * s, vec2(size.x - 160 * s, 0), vec2(size.x - 14 * s, headH), C_GREY, true, ui.Alignment.End)
+  ui.drawRectFilled(vec2(14 * s, headH), vec2(size.x - 14 * s, headH + 2 * s), C_RED)
+
+  -- gantry: 5 colonne x 2 luci
   local cols, rows = 5, 2
-  local margin, gap = 20 * s, 12 * s
-  local colW = (size.x - margin * 2 - gap * (cols - 1)) / cols
-  local colH, top = 92 * s, 12 * s
-  local radius = math.min(colW, colH / rows) * 0.36
+  local margin, gap = 18 * s, 10 * s
+  local podTop, podH = headH + 12 * s, 108 * s
+  local podW = (size.x - margin * 2 - gap * (cols - 1)) / cols
+  local r = math.min(podW, podH / rows) * 0.33
+
+  -- trave del gantry
+  ui.drawRectFilled(vec2(margin - 6 * s, podTop + podH * 0.5 - 4 * s),
+    vec2(size.x - margin + 6 * s, podTop + podH * 0.5 + 4 * s), rgbm(0.18, 0.18, 0.2, 1), 3 * s)
+
+  local centers = {}
   for i = 1, cols do
-    local x1 = margin + (i - 1) * (colW + gap)
-    ui.drawRectFilled(vec2(x1, top), vec2(x1 + colW, top + colH), C_HOUSING, 8 * s)
-    for r = 1, rows do
-      local center = vec2(x1 + colW / 2, top + colH * (r - 0.5) / rows)
-      if i <= lit then
-        ui.drawCircleFilled(center, radius * 1.45, C_GLOW, 24)
-        ui.drawCircleFilled(center, radius, C_ON, 24)
-      else
-        ui.drawCircleFilled(center, radius, C_OFF, 24)
-      end
+    local x1 = margin + (i - 1) * (podW + gap)
+    local p1, p2 = vec2(x1, podTop), vec2(x1 + podW, podTop + podH)
+    ui.drawRectFilled(p1, p2, rgbm(0.025, 0.025, 0.03, 1), 9 * s)
+    vgrad(p1 + vec2(2 * s, 2 * s), vec2(p2.x - 2 * s, p1.y + podH * 0.35), rgbm(0.12, 0.12, 0.14, 0.6), rgbm(0.03, 0.03, 0.035, 0))
+    ui.drawRect(p1, p2, rgbm(0.22, 0.22, 0.25, 1), 9 * s, nil, 1.2 * s)
+    local k = lampIntensity(i, lit)
+    for row = 1, rows do
+      centers[#centers + 1] = { c = vec2(x1 + podW / 2, podTop + podH * (row - 0.5) / rows), k = k }
     end
   end
+  drawnLit = lit
+  for _, l in ipairs(centers) do drawHalo(l.c, r, l.k) end
+  for _, l in ipairs(centers) do drawLamp(l.c, r, l.k, s) end
 
-  local y1 = top + colH + 4 * s
-  ui.dwriteDrawTextClipped(label, 17 * s, vec2(0, y1), vec2(size.x, y1 + 30 * s),
-    ui.Alignment.Center, ui.Alignment.Center, false, color)
+  -- barra di stato
+  local barTop = podTop + podH + 12 * s
+  local b1, b2 = vec2(margin, barTop), vec2(size.x - margin, barTop + 30 * s)
+  ui.drawRectFilled(b1, b2, rgbm(color.r, color.g, color.b, 0.14), 15 * s)
+  ui.drawRect(b1, b2, rgbm(color.r, color.g, color.b, 0.85), 15 * s, nil, 1.5 * s)
+  text(label, 15 * s, b1, b2, color, true)
   if sub then
-    ui.dwriteDrawTextClipped(sub, 13 * s, vec2(0, y1 + 30 * s), vec2(size.x, size.y - 4 * s),
-      ui.Alignment.Center, ui.Alignment.Center, false, C_GREY)
+    text(sub, 12 * s, vec2(0, b2.y + 2 * s), vec2(size.x, size.y - 4 * s), C_GREY, false)
   end
 end
 
@@ -465,28 +534,29 @@ end
 local function drawPenaltyBanner()
   if not penalty or penalty.served or phase ~= 'done' or goTimer > 0 then return end
   local s = cfg.scale
-  local size = vec2(BASE_W * s, 56 * s)
+  local size = vec2(BASE_W * s, 62 * s)
   local sm = sim()
   if cfg.x < 0 then cfg.x = (sm.windowWidth - size.x) / 2 end
   local me = ac.getCar(0)
   local left = math.max(0, DT_LAPS - (me.lapCount - penalty.lap0))
   local line1, line2, col
   if penalty.expired then
-    line1, line2, col = 'DRIVE THROUGH NON SCONTATO', 'segnalato alla Direzione Gara', C_ON
+    line1, line2, col = 'DRIVE THROUGH NON SCONTATO', 'segnalato alla Direzione Gara', C_RED
   elseif penalty.inLane then
     line1, line2, col = 'DRIVE THROUGH IN CORSO', 'non fermarti ai box', C_YELLOW
   else
-    line1 = 'DRIVE THROUGH - PARTENZA ANTICIPATA'
+    line1 = 'DRIVE THROUGH  -  PARTENZA ANTICIPATA'
     line2 = left <= 1 and 'ENTRA AI BOX IN QUESTO GIRO' or string.format('da scontare entro %d giri', left)
     col = C_YELLOW
   end
   ui.transparentWindow('vfrSemaforoDT', vec2(cfg.x, cfg.y), size, function()
-    ui.drawRectFilled(vec2(0, 0), size, C_PANEL, 8 * s)
-    ui.drawRect(vec2(0, 0), size, col, 8 * s, nil, 2 * s)
-    ui.dwriteDrawTextClipped(line1, 17 * s, vec2(0, 4 * s), vec2(size.x, 30 * s),
-      ui.Alignment.Center, ui.Alignment.Center, false, col)
-    ui.dwriteDrawTextClipped(line2, 13 * s, vec2(0, 30 * s), vec2(size.x, size.y - 4 * s),
-      ui.Alignment.Center, ui.Alignment.Center, false, C_WHITE)
+    local R = 10 * s
+    ui.drawRectFilled(vec2(3 * s, 4 * s), size + vec2(3 * s, 4 * s), rgbm(0, 0, 0, 0.35), R)
+    ui.drawRectFilled(vec2(0, 0), size, rgbm(0.07, 0.07, 0.08, 0.96), R)
+    ui.drawRectFilled(vec2(0, 0), vec2(8 * s, size.y), col, R)
+    ui.drawRect(vec2(0, 0), size, rgbm(col.r, col.g, col.b, 0.9), R, nil, 1.5 * s)
+    text(line1, 16 * s, vec2(16 * s, 4 * s), vec2(size.x - 8 * s, 34 * s), col, true)
+    text(line2, 13 * s, vec2(16 * s, 32 * s), vec2(size.x - 8 * s, size.y - 4 * s), C_WHITE, false)
   end)
 end
 
@@ -496,11 +566,11 @@ function script.drawUI()
   if lit == nil then return end
 
   local s = cfg.scale
-  local size = vec2(BASE_W * s, BASE_H * s)
+  local size = vec2(BASE_W * s, (sub and BASE_H + 20 or BASE_H) * s)
   local sm = sim()
   if cfg.x < 0 then cfg.x = (sm.windowWidth - size.x) / 2 end
 
-  ui.transparentWindow('vfrSemaforo', vec2(cfg.x, cfg.y), size, function()
+  ui.transparentWindow('vfrSemaforo', vec2(cfg.x, cfg.y), size + vec2(6 * s, 8 * s), function()
     drawPanel(size, lit, label, color, sub)
     ui.setCursor(vec2(0, 0))
     ui.invisibleButton('vfrSemaforoDrag', size)
