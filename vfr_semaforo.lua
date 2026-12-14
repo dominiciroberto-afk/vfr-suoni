@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.7 - VFactor Racing
+  VFR SEMAFORO v2.8 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -22,6 +22,8 @@
      Si puo' passare senza penalita' un'auto lenta (sotto SLOW_KMH) o in pit lane.
      (v2.7) Un pilota che finisce fuori pista nel giro di formazione perde la
      protezione della posizione: chi lo passa non deve restituirgliela.
+  6) (v2.8) Conto alla rovescia (m:ss) per tutta l'attesa in griglia, da quando
+     il server passa in gara fino al via; giallo negli ultimi 10 secondi.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -527,11 +529,15 @@ local function displayState()
   if jumpStart and (phase == 'lights' or goTimer > 0) then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
   if goTimer > 0 then return 0, 'VIA!', C_GREEN end
 
-  if phase == 'pre' and t <= 15 then
+  -- (v2.8) conto alla rovescia per tutta l'attesa, da quando il server passa in gara
+  if phase == 'pre' then
+    local secs = math.max(0, math.ceil(t))
+    local clock = string.format('%d:%02d', math.floor(secs / 60), secs % 60)
+    local col = secs <= 10 and C_YELLOW or C_WHITE
     if FORMATION_LAP then
-      return 0, string.format('GIRO DI FORMAZIONE TRA %d', math.ceil(t)), C_WHITE
+      return 0, 'GIRO DI FORMAZIONE TRA ' .. clock, col, 'resta fermo nella tua piazzola'
     end
-    if t > 5 then return 0, string.format('PARTENZA TRA %d', math.ceil(t)), C_WHITE end
+    if t > 5 then return 0, 'PARTENZA TRA ' .. clock, col end
     return litCount(t), 'PRONTI ALLA PARTENZA', C_WHITE
   end
 
