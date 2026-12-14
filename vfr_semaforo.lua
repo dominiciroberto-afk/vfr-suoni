@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.8 - VFactor Racing
+  VFR SEMAFORO v2.9 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -22,8 +22,9 @@
      Si puo' passare senza penalita' un'auto lenta (sotto SLOW_KMH) o in pit lane.
      (v2.7) Un pilota che finisce fuori pista nel giro di formazione perde la
      protezione della posizione: chi lo passa non deve restituirgliela.
-  6) (v2.8) Conto alla rovescia (m:ss) per tutta l'attesa in griglia, da quando
-     il server passa in gara fino al via; giallo negli ultimi 10 secondi.
+  6) (v2.9) Conto alla rovescia grande (m:ss) AL CENTRO DELLO SCHERMO per tutta
+     l'attesa in griglia, da quando il server passa in gara fino al via;
+     giallo negli ultimi 10 secondi.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -529,15 +530,10 @@ local function displayState()
   if jumpStart and (phase == 'lights' or goTimer > 0) then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
   if goTimer > 0 then return 0, 'VIA!', C_GREEN end
 
-  -- (v2.8) conto alla rovescia per tutta l'attesa, da quando il server passa in gara
+  -- prima del via: il conto alla rovescia e' al centro dello schermo (drawCountdown);
+  -- il pannello compare solo per le luci quando non c'e' il giro di formazione
   if phase == 'pre' then
-    local secs = math.max(0, math.ceil(t))
-    local clock = string.format('%d:%02d', math.floor(secs / 60), secs % 60)
-    local col = secs <= 10 and C_YELLOW or C_WHITE
-    if FORMATION_LAP then
-      return 0, 'GIRO DI FORMAZIONE TRA ' .. clock, col, 'resta fermo nella tua piazzola'
-    end
-    if t > 5 then return 0, 'PARTENZA TRA ' .. clock, col end
+    if FORMATION_LAP or t > 5 then return nil end
     return litCount(t), 'PRONTI ALLA PARTENZA', C_WHITE
   end
 
@@ -721,7 +717,35 @@ local function drawDebug()
   end)
 end
 
+-- (v2.9) conto alla rovescia grande al centro dello schermo, da quando il server
+-- passa in gara fino al via (giro di formazione o partenza)
+local function drawCountdown()
+  if testTime or not isRace() or phase ~= 'pre' then return end
+  local t = tts()
+  if not FORMATION_LAP and t <= 5 then return end
+  local s = cfg.scale
+  local sm = sim()
+  local size = vec2(440 * s, 176 * s)
+  local pos = vec2((sm.windowWidth - size.x) / 2, sm.windowHeight * 0.42 - size.y / 2)
+  local secs = math.max(0, math.ceil(t))
+  local clock = string.format('%d:%02d', math.floor(secs / 60), secs % 60)
+  local col = secs <= 10 and C_YELLOW or C_WHITE
+  local title = FORMATION_LAP and 'GIRO DI FORMAZIONE TRA' or 'PARTENZA TRA'
+  ui.transparentWindow('vfrSemaforoCountdown', pos, size + vec2(6 * s, 8 * s), function()
+    local R = 14 * s
+    ui.drawRectFilled(vec2(3 * s, 5 * s), size + vec2(3 * s, 5 * s), rgbm(0, 0, 0, 0.35), R)
+    ui.drawRectFilled(vec2(0, 0), size, rgbm(0.07, 0.07, 0.08, 0.90), R)
+    ui.drawRect(vec2(0, 0), size, rgbm(0.32, 0.32, 0.35, 1), R, nil, 1.5 * s)
+    ui.drawRectFilled(vec2(0, 0), vec2(size.x, 4 * s), C_RED, R)
+    text(title, 17 * s, vec2(0, 10 * s), vec2(size.x, 38 * s), C_GREY, true)
+    text(clock, 76 * s, vec2(0, 34 * s), vec2(size.x, 132 * s), col, true)
+    text(FORMATION_LAP and 'resta fermo nella tua piazzola' or 'VFACTOR RACING', 13 * s,
+      vec2(0, 136 * s), vec2(size.x, size.y - 8 * s), C_GREY, false)
+  end)
+end
+
 function script.drawUI()
+  drawCountdown()
   drawDebug()
   drawPenaltyBanner()
   local lit, label, color, sub = displayState()
