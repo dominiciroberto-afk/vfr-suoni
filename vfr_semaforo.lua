@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.12 - VFactor Racing
+  VFR SEMAFORO v2.13 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -32,6 +32,8 @@
   8) (v2.12) Il semaforo VFR (5 luci + beep) da' anche il via al giro di
      formazione: si accende al posto del conto alla rovescia negli ultimi
      5 secondi, poi "VIA AL GIRO DI FORMAZIONE".
+  9) (v2.13) Il riquadro del conto alla rovescia si sposta con il mouse
+     (posizione salvata per ogni pilota; !semaforo reset lo rimette al centro).
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -96,7 +98,7 @@ local COUNTDOWN_HIDE = opt('COUNTDOWN_HIDE', 5)
 local DIRECTORS  = opt('DIRECTORS', 'ROBERTO DOMINICI')
 local ADMIN_STEAMID = tostring(opt('ADMIN_STEAMID', '76561199084566416'))
 
-local cfg = ac.storage{ x = -1, y = 60, scale = 1.0, volume = 80, muted = false }
+local cfg = ac.storage{ x = -1, y = 60, scale = 1.0, volume = 80, muted = false, cdx = -1, cdy = -1 }
 
 -- ======= AUDIO =======
 local function newPlayer(url)
@@ -742,7 +744,12 @@ local function drawCountdown()
   local s = cfg.scale
   local sm = sim()
   local size = vec2(440 * s, 176 * s)
-  local pos = vec2((sm.windowWidth - size.x) / 2, sm.windowHeight * 0.42 - size.y / 2)
+  -- (v2.13) posizione spostabile con il mouse e salvata per ogni pilota
+  if cfg.cdx < 0 or cfg.cdy < 0 then
+    cfg.cdx = (sm.windowWidth - size.x) / 2
+    cfg.cdy = sm.windowHeight * 0.42 - size.y / 2
+  end
+  local pos = vec2(cfg.cdx, cfg.cdy)
   local secs = math.max(0, math.ceil(t))
   local clock = string.format('%d:%02d', math.floor(secs / 60), secs % 60)
   local col = secs <= 10 and C_YELLOW or C_WHITE
@@ -757,6 +764,14 @@ local function drawCountdown()
     text(clock, 76 * s, vec2(0, 34 * s), vec2(size.x, 132 * s), col, true)
     text(FORMATION_LAP and 'resta fermo nella tua piazzola' or 'VFACTOR RACING', 13 * s,
       vec2(0, 136 * s), vec2(size.x, size.y - 8 * s), C_GREY, false)
+    -- trascinamento con il mouse
+    ui.setCursor(vec2(0, 0))
+    ui.invisibleButton('vfrCountdownDrag', size)
+    if ui.itemActive() then
+      local d = ui.mouseDelta()
+      cfg.cdx = clamp(cfg.cdx + d.x, 0, sm.windowWidth - size.x)
+      cfg.cdy = clamp(cfg.cdy + d.y, 0, sm.windowHeight - size.y)
+    end
   end)
 end
 
@@ -822,6 +837,7 @@ ac.onChatMessage(function(message, senderCarIndex)
     cfg.muted = not cfg.muted
   elseif arg == 'reset' then
     cfg.x, cfg.y, cfg.scale, cfg.volume, cfg.muted = -1, 60, 1.0, 80, false
+    cfg.cdx, cfg.cdy = -1, -1
   elseif arg == 'via' and isDirector() and isRace() and phase == 'formation' then
     broadcastStart()
   elseif arg == 'stop' and isDirector() and phase == 'lights' then
