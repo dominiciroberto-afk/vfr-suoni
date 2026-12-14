@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.16 - VFactor Racing
+  VFR SEMAFORO v2.17 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -42,6 +42,8 @@
  11) (v2.16) Allineamento piu' affidabile: ogni pilota calcola il proprio
      allineamento con la posizione esatta della sua auto e lo invia a tutti,
      cosi' contatore, elenco e avvio del semaforo usano lo stesso dato.
+     (v2.17) Corretto un errore della 2.16 che impediva l'avvio dello script
+     (campo del messaggio di rete chiamato "long", parola riservata).
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -214,8 +216,8 @@ local alignEvent = ac.OnlineEvent({
   ok = ac.StructItem.byte(),
   back = ac.StructItem.byte(),
   moving = ac.StructItem.byte(),
-  long = ac.StructItem.float(),
-  lat = ac.StructItem.float(),
+  offLong = ac.StructItem.float(),
+  offLat = ac.StructItem.float(),
 }, function(sender, data)
   if not sender then return end
   local sid = sender.sessionID
@@ -225,7 +227,7 @@ local alignEvent = ac.OnlineEvent({
   end
   if sid == nil or sid == ac.getCar(0).sessionID then return end
   remoteAlign[sid] = { ok = data.ok == 1, back = data.back == 1, moving = data.moving == 1,
-    long = data.long, lat = data.lat, t = os.clock() }
+    long = data.offLong, lat = data.offLat, t = os.clock() }
 end)
 
 -- ======= MESSAGGI DI RETE (sincronizzazione semaforo) =======
@@ -498,7 +500,7 @@ function script.update(dt)
       local g, l = grid[me.sessionID], laps[me.sessionID]
       local ok, long, lat = alignment(me, g)
       alignEvent{ ok = ok and 1 or 0, back = l.back and 1 or 0, moving = me.speedKmh >= 1 and 1 or 0,
-        long = long, lat = lat }
+        offLong = long, offLat = lat }
     end
   end
 
