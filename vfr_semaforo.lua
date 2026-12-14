@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.11 - VFactor Racing
+  VFR SEMAFORO v2.12 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -29,6 +29,9 @@
   7) (v2.11) Durante il giro di formazione il semaforo e' nascosto: compaiono
      solo gli avvisi (restituisci la posizione, allineamento in piazzola).
      Il semaforo riappare quando il pilota e' fermo e allineato.
+  8) (v2.12) Il semaforo VFR (5 luci + beep) da' anche il via al giro di
+     formazione: si accende al posto del conto alla rovescia negli ultimi
+     5 secondi, poi "VIA AL GIRO DI FORMAZIONE".
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -152,6 +155,7 @@ local myStopPos = nil
 local testTime = nil
 local debugOn = false
 local reportDone = false
+local formGo = false      -- VIA del giro di formazione (solo per la scritta)
 local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired, reason }
 local ovTimer, ovNames, ovPenalized = nil, nil, false   -- sorpasso nel giro di formazione
 
@@ -160,6 +164,7 @@ local function resetAll()
   lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
   alignedSince, firstBackAt, myStopPos, reportDone = nil, nil, nil, false
   ovTimer, ovNames, ovPenalized = nil, nil, false
+  formGo = false
 end
 
 -- assegna il drive through al pilota locale (una sola penalita' per gara)
@@ -384,15 +389,13 @@ function script.update(dt)
   -- prima del via AC
   if t > 0 then
     if phase ~= 'pre' then resetAll(); phase = 'pre' end
-    if FORMATION_LAP then
-      captureGrid()
-    else
-      -- senza giro di formazione: semaforo sul via di AC
-      local lit = litCount(t)
-      if lit > lastLit then playSound(beepPlayer) end
-      lastLit = lit
-      if t < 5 and me.speedKmh > 3 then jumpStart = true end
-    end
+    if FORMATION_LAP then captureGrid() end
+    -- (v2.12) semaforo VFR sul via di AC: per la partenza della gara oppure,
+    -- con il giro di formazione attivo, per la partenza del giro di formazione
+    local lit = litCount(t)
+    if lit > lastLit then playSound(beepPlayer) end
+    lastLit = lit
+    if not FORMATION_LAP and t < 5 and me.speedKmh > 3 then jumpStart = true end
     return
   end
 
@@ -400,6 +403,9 @@ function script.update(dt)
   if phase == 'pre' then
     if FORMATION_LAP then
       phase = 'formation'
+      goTimer = 2
+      formGo = true
+      playSound(viaPlayer)
     else
       phase = 'done'
       goTimer = 2
@@ -534,13 +540,16 @@ local function displayState()
   local me = ac.getCar(0)
 
   if jumpStart and (phase == 'lights' or goTimer > 0) then return 0, 'PARTENZA ANTICIPATA', C_YELLOW end
-  if goTimer > 0 then return 0, 'VIA!', C_GREEN end
+  if goTimer > 0 then
+    if formGo and phase == 'formation' then return 0, 'VIA AL GIRO DI FORMAZIONE', C_GREEN end
+    return 0, 'VIA!', C_GREEN
+  end
 
   -- prima del via: il conto alla rovescia e' al centro dello schermo (drawCountdown);
   -- il pannello compare solo per le luci quando non c'e' il giro di formazione
   if phase == 'pre' then
-    if FORMATION_LAP or t > 5 then return nil end
-    return litCount(t), 'PRONTI ALLA PARTENZA', C_WHITE
+    if t > COUNTDOWN_HIDE then return nil end
+    return litCount(t), FORMATION_LAP and 'PARTENZA GIRO DI FORMAZIONE' or 'PRONTI ALLA PARTENZA', C_WHITE
   end
 
   if phase == 'formation' then
@@ -625,7 +634,7 @@ local function drawPanel(size, lit, label, color, sub)
   local headH = 30 * s
   text('VFACTOR', 15 * s, vec2(14 * s, 0), vec2(110 * s, headH), C_WHITE, true, ui.Alignment.Start)
   text('RACING', 15 * s, vec2(98 * s, 0), vec2(200 * s, headH), C_RED, true, ui.Alignment.Start)
-  local tag = phase == 'formation' and 'FORMATION LAP' or 'RACE START'
+  local tag = (phase == 'formation' or (phase == 'pre' and FORMATION_LAP)) and 'FORMATION LAP' or 'RACE START'
   text(tag, 11 * s, vec2(size.x - 160 * s, 0), vec2(size.x - 14 * s, headH), C_GREY, true, ui.Alignment.End)
   ui.drawRectFilled(vec2(14 * s, headH), vec2(size.x - 14 * s, headH + 2 * s), C_RED)
 
