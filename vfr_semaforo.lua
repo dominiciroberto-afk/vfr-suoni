@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.14 - VFactor Racing
+  VFR SEMAFORO v2.15 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -36,6 +36,9 @@
      (posizione salvata per ogni pilota; !semaforo reset lo rimette al centro).
      (v2.14) Trascinamento rifatto: ora funziona sia per il conto alla rovescia
      sia per il semaforo e gli avvisi (tasto sinistro tenuto premuto).
+ 10) (v2.15) In griglia, sotto il semaforo, elenco dei piloti NON ALLINEATI
+     (posizione di griglia, nome, stato: in giro / in movimento /
+     avanti o indietro di x m / fuori linea).
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -338,6 +341,30 @@ local function gridStatus()
     end
   end
   return total, ready, anyBack, notAligned
+end
+
+-- (v2.15) elenco dei piloti non ancora allineati, in ordine di griglia
+local function notAlignedList()
+  local list = {}
+  for i = 0, sim().carsCount - 1 do
+    local c = ac.getCar(i)
+    local g = c and grid[c.sessionID]
+    if g and c.isConnected and not c.isInPitlane then
+      local l = laps[c.sessionID]
+      local ok, long = alignment(c, g)
+      if not (l.back and ok) then
+        local status
+        if not l.back then status = 'in giro'
+        elseif c.speedKmh >= 1 then status = 'in movimento'
+        elseif long < -LONG_TOL then status = string.format('indietro %.1f m', -long)
+        elseif long > LONG_TOL then status = string.format('avanti %.1f m', long)
+        else status = 'fuori linea' end
+        list[#list + 1] = { slot = g.slot, name = nameOf(c), status = status }
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.slot < b.slot end)
+  return list
 end
 
 local function litCount(t)  -- t = secondi mancanti allo spegnimento luci
@@ -823,6 +850,36 @@ function script.drawUI()
     drawPanel(size, lit, label, color, sub)
   end)
   dragArea('panel', vec2(cfg.x, cfg.y), size, function(x, y) cfg.x, cfg.y = x, y end)
+
+  -- (v2.15) sotto il semaforo, in attesa in griglia: elenco dei piloti non allineati
+  if phase == 'formation' then
+    local list = notAlignedList()
+    if #list > 0 then
+      local MAXR = 12
+      local rows = math.min(#list, MAXR) + (#list > MAXR and 1 or 0)
+      local rowH = 18 * s
+      local lsize = vec2(BASE_W * s, (30 + 0) * s + rows * rowH + 8 * s)
+      local lpos = vec2(cfg.x, cfg.y + size.y + 8 * s)
+      ui.transparentWindow('vfrSemaforoList', lpos, lsize + vec2(6 * s, 8 * s), function()
+        local R = 10 * s
+        ui.drawRectFilled(vec2(3 * s, 4 * s), lsize + vec2(3 * s, 4 * s), rgbm(0, 0, 0, 0.35), R)
+        ui.drawRectFilled(vec2(0, 0), lsize, rgbm(0.07, 0.07, 0.08, 0.94), R)
+        ui.drawRect(vec2(0, 0), lsize, rgbm(0.32, 0.32, 0.35, 1), R, nil, 1.5 * s)
+        text(string.format('NON ALLINEATI (%d)', #list), 13 * s, vec2(14 * s, 4 * s), vec2(lsize.x - 14 * s, 26 * s), C_YELLOW, true, ui.Alignment.Start)
+        for k = 1, math.min(#list, MAXR) do
+          local e = list[k]
+          local y = 28 * s + (k - 1) * rowH
+          text('P' .. e.slot, 12 * s, vec2(14 * s, y), vec2(54 * s, y + rowH), C_GREY, true, ui.Alignment.Start)
+          text(e.name, 12 * s, vec2(54 * s, y), vec2(lsize.x - 150 * s, y + rowH), C_WHITE, false, ui.Alignment.Start)
+          text(e.status, 12 * s, vec2(lsize.x - 150 * s, y), vec2(lsize.x - 14 * s, y + rowH), C_GREY, false, ui.Alignment.End)
+        end
+        if #list > MAXR then
+          local y = 28 * s + MAXR * rowH
+          text(string.format('... e altri %d', #list - MAXR), 12 * s, vec2(14 * s, y), vec2(lsize.x - 14 * s, y + rowH), C_GREY, false, ui.Alignment.Start)
+        end
+      end)
+    end
+  end
 end
 
 -- ======= CHAT =======
