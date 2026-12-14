@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.9 - VFactor Racing
+  VFR SEMAFORO v2.10 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -24,7 +24,8 @@
      protezione della posizione: chi lo passa non deve restituirgliela.
   6) (v2.9) Conto alla rovescia grande (m:ss) AL CENTRO DELLO SCHERMO per tutta
      l'attesa in griglia, da quando il server passa in gara fino al via;
-     giallo negli ultimi 10 secondi.
+     giallo negli ultimi 10 secondi. (v2.10) Sparisce all'accensione della
+     prima luce del semaforo (5 secondi prima del via).
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -45,6 +46,7 @@
     FORM_ORDER = 1           ; 1 = posizioni di partenza obbligatorie nel giro di formazione
     GIVEBACK_SEC = 10        ; secondi per restituire la posizione
     SLOW_KMH = 40            ; sotto questa velocita' un'auto si puo' passare
+    COUNTDOWN_HIDE = 5       ; il conto alla rovescia sparisce a tot secondi dal via (prima luce)
     DIRECTORS = 'ROBERTO DOMINICI'
     ADMIN_STEAMID = '76561199084566416'
 
@@ -84,6 +86,7 @@ local DT_LAPS    = opt('DT_LAPS', 3)
 local FORM_ORDER = opt('FORM_ORDER', 1) == 1
 local GIVEBACK_SEC = opt('GIVEBACK_SEC', 10)
 local SLOW_KMH   = opt('SLOW_KMH', 40)
+local COUNTDOWN_HIDE = opt('COUNTDOWN_HIDE', 5)
 local DIRECTORS  = opt('DIRECTORS', 'ROBERTO DOMINICI')
 local ADMIN_STEAMID = tostring(opt('ADMIN_STEAMID', '76561199084566416'))
 
@@ -722,7 +725,8 @@ end
 local function drawCountdown()
   if testTime or not isRace() or phase ~= 'pre' then return end
   local t = tts()
-  if not FORMATION_LAP and t <= 5 then return end
+  -- (v2.10) sparisce quando si accende la prima luce (COUNTDOWN_HIDE secondi prima del via)
+  if t <= COUNTDOWN_HIDE then return end
   local s = cfg.scale
   local sm = sim()
   local size = vec2(440 * s, 176 * s)
