@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.13 - VFactor Racing
+  VFR SEMAFORO v2.14 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -34,6 +34,8 @@
      5 secondi, poi "VIA AL GIRO DI FORMAZIONE".
   9) (v2.13) Il riquadro del conto alla rovescia si sposta con il mouse
      (posizione salvata per ogni pilota; !semaforo reset lo rimette al centro).
+     (v2.14) Trascinamento rifatto: ora funziona sia per il conto alla rovescia
+     sia per il semaforo e gli avvisi (tasto sinistro tenuto premuto).
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -736,6 +738,25 @@ end
 
 -- (v2.9) conto alla rovescia grande al centro dello schermo, da quando il server
 -- passa in gara fino al via (giro di formazione o partenza)
+-- (v2.14) trascinamento con il mouse fatto "a mano" (come VFR Pit Info):
+-- le finestre trasparenti degli script online non ricevono i click,
+-- quindi si legge direttamente la posizione e i tasti del mouse
+local dragOffset = {}
+local function dragArea(id, pos, size, apply)
+  local m = ui.mousePos()
+  local inside = m.x >= pos.x and m.x <= pos.x + size.x and m.y >= pos.y and m.y <= pos.y + size.y
+  if inside and ui.mouseClicked(ui.MouseButton.Left) then dragOffset[id] = m - pos end
+  if dragOffset[id] then
+    if ui.mouseDown(ui.MouseButton.Left) then
+      local sm = sim()
+      local np = m - dragOffset[id]
+      apply(clamp(np.x, 0, sm.windowWidth - size.x), clamp(np.y, 0, sm.windowHeight - size.y))
+    else
+      dragOffset[id] = nil
+    end
+  end
+end
+
 local function drawCountdown()
   if testTime or not isRace() or phase ~= 'pre' then return end
   local t = tts()
@@ -764,15 +785,8 @@ local function drawCountdown()
     text(clock, 76 * s, vec2(0, 34 * s), vec2(size.x, 132 * s), col, true)
     text(FORMATION_LAP and 'resta fermo nella tua piazzola' or 'VFACTOR RACING', 13 * s,
       vec2(0, 136 * s), vec2(size.x, size.y - 8 * s), C_GREY, false)
-    -- trascinamento con il mouse
-    ui.setCursor(vec2(0, 0))
-    ui.invisibleButton('vfrCountdownDrag', size)
-    if ui.itemActive() then
-      local d = ui.mouseDelta()
-      cfg.cdx = clamp(cfg.cdx + d.x, 0, sm.windowWidth - size.x)
-      cfg.cdy = clamp(cfg.cdy + d.y, 0, sm.windowHeight - size.y)
-    end
   end)
+  dragArea('countdown', pos, size, function(x, y) cfg.cdx, cfg.cdy = x, y end)
 end
 
 function script.drawUI()
@@ -796,6 +810,7 @@ function script.drawUI()
       text(label, 16 * s, vec2(16 * s, 4 * s), vec2(size.x - 8 * s, 34 * s), color, true)
       if sub then text(sub, 13 * s, vec2(16 * s, 32 * s), vec2(size.x - 8 * s, size.y - 4 * s), C_WHITE, false) end
     end)
+    dragArea('panel', vec2(cfg.x, cfg.y), size, function(x, y) cfg.x, cfg.y = x, y end)
     return
   end
 
@@ -806,14 +821,8 @@ function script.drawUI()
 
   ui.transparentWindow('vfrSemaforo', vec2(cfg.x, cfg.y), size + vec2(6 * s, 8 * s), function()
     drawPanel(size, lit, label, color, sub)
-    ui.setCursor(vec2(0, 0))
-    ui.invisibleButton('vfrSemaforoDrag', size)
-    if ui.itemActive() then
-      local d = ui.mouseDelta()
-      cfg.x = clamp(cfg.x + d.x, 0, sm.windowWidth - size.x)
-      cfg.y = clamp(cfg.y + d.y, 0, sm.windowHeight - size.y)
-    end
   end)
+  dragArea('panel', vec2(cfg.x, cfg.y), size, function(x, y) cfg.x, cfg.y = x, y end)
 end
 
 -- ======= CHAT =======
