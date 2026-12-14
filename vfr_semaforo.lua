@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.10 - VFactor Racing
+  VFR SEMAFORO v2.11 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -26,6 +26,9 @@
      l'attesa in griglia, da quando il server passa in gara fino al via;
      giallo negli ultimi 10 secondi. (v2.10) Sparisce all'accensione della
      prima luce del semaforo (5 secondi prima del via).
+  7) (v2.11) Durante il giro di formazione il semaforo e' nascosto: compaiono
+     solo gli avvisi (restituisci la posizione, allineamento in piazzola).
+     Il semaforo riappare quando il pilota e' fermo e allineato.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -544,17 +547,17 @@ local function displayState()
     local g = grid[me.sessionID]
     local total, ready = gridStatus()
     local counter = string.format('Allineati %d/%d', ready, total)
-    if not g then return 0, 'GIRO DI FORMAZIONE', C_GREEN, counter end
+    -- (v2.11) nel giro di formazione il semaforo non si vede: solo avvisi compatti
+    -- (restituire la posizione, allineamento in piazzola). Il semaforo riappare
+    -- quando il pilota e' fermo e allineato nella sua piazzola.
+    if not g then return nil end
     local l = laps[me.sessionID]
-    if me.isInPitlane then return 0, 'PARTENZA DALLA PIT LANE', C_GREY, counter end
+    if me.isInPitlane then return nil end
     if ovNames and not ovPenalized then
       return 0, string.format('RESTITUISCI LA POSIZIONE  %ds', math.max(0, math.ceil(GIVEBACK_SEC - ovTimer))),
-        C_YELLOW, 'fai passare ' .. table.concat(ovNames, ', ')
+        C_YELLOW, 'fai passare ' .. table.concat(ovNames, ', '), 'banner'
     end
-    if not l.back then
-      local warn = penalty and ('DRIVE THROUGH: ' .. penalty.reason:lower()) or counter
-      return 0, 'GIRO DI FORMAZIONE - P' .. g.slot .. '  (sei P' .. formationRank(me) .. ')', C_GREEN, warn
-    end
+    if not l.back then return nil end
     local ok, long, lat, angle = alignment(me, g)
     if ok then return 0, 'P' .. g.slot .. '  ALLINEATO - ATTENDI IL SEMAFORO', C_GREEN, counter end
     local hint
@@ -563,7 +566,7 @@ local function displayState()
     elseif math.abs(lat) > LAT_TOL then hint = string.format('FUORI LINEA %.1f m', math.abs(lat))
     elseif angle > ANGLE_TOL then hint = 'RADDRIZZA L\'AUTO'
     else hint = 'FERMATI' end
-    return 0, 'P' .. g.slot .. '  ' .. hint, C_YELLOW, counter
+    return 0, 'P' .. g.slot .. '  ' .. hint, C_YELLOW, 'piazzola P' .. g.slot .. '  -  ' .. counter, 'banner'
   end
 
   if phase == 'lights' and seq then
@@ -752,8 +755,25 @@ function script.drawUI()
   drawCountdown()
   drawDebug()
   drawPenaltyBanner()
-  local lit, label, color, sub = displayState()
+  local lit, label, color, sub, mode = displayState()
   if lit == nil then return end
+  if mode == 'banner' then
+    -- avviso compatto (stessa posizione del semaforo)
+    local s = cfg.scale
+    local size = vec2(BASE_W * s, 62 * s)
+    local sm = sim()
+    if cfg.x < 0 then cfg.x = (sm.windowWidth - size.x) / 2 end
+    ui.transparentWindow('vfrSemaforoWarn', vec2(cfg.x, cfg.y), size + vec2(6 * s, 8 * s), function()
+      local R = 10 * s
+      ui.drawRectFilled(vec2(3 * s, 4 * s), size + vec2(3 * s, 4 * s), rgbm(0, 0, 0, 0.35), R)
+      ui.drawRectFilled(vec2(0, 0), size, rgbm(0.07, 0.07, 0.08, 0.96), R)
+      ui.drawRectFilled(vec2(0, 0), vec2(8 * s, size.y), color, R)
+      ui.drawRect(vec2(0, 0), size, rgbm(color.r, color.g, color.b, 0.9), R, nil, 1.5 * s)
+      text(label, 16 * s, vec2(16 * s, 4 * s), vec2(size.x - 8 * s, 34 * s), color, true)
+      if sub then text(sub, 13 * s, vec2(16 * s, 32 * s), vec2(size.x - 8 * s, size.y - 4 * s), C_WHITE, false) end
+    end)
+    return
+  end
 
   local s = cfg.scale
   local size = vec2(BASE_W * s, (sub and BASE_H + 20 or BASE_H) * s)
