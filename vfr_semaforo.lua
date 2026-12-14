@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.15 - VFactor Racing
+  VFR SEMAFORO v2.16 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -39,6 +39,9 @@
  10) (v2.15) In griglia, sotto il semaforo, elenco dei piloti NON ALLINEATI
      (posizione di griglia, nome, stato: in giro / in movimento /
      avanti o indietro di x m / fuori linea).
+ 11) (v2.16) Allineamento piu' affidabile: ogni pilota calcola il proprio
+     allineamento con la posizione esatta della sua auto e lo invia a tutti,
+     cosi' contatore, elenco e avvio del semaforo usano lo stesso dato.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -163,6 +166,7 @@ local testTime = nil
 local debugOn = false
 local reportDone = false
 local formGo = false      -- VIA del giro di formazione (solo per la scritta)
+local alignSendTimer = 0
 local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired, reason }
 local ovTimer, ovNames, ovPenalized = nil, nil, false   -- sorpasso nel giro di formazione
 
@@ -172,6 +176,7 @@ local function resetAll()
   alignedSince, firstBackAt, myStopPos, reportDone = nil, nil, nil, false
   ovTimer, ovNames, ovPenalized = nil, nil, false
   formGo = false
+  remoteAlign = {}
 end
 
 -- assegna il drive through al pilota locale (una sola penalita' per gara)
@@ -187,16 +192,41 @@ local function givePenalty(reason, chatText)
 end
 
 -- errore di allineamento di un'auto rispetto alla sua piazzola
-local function alignment(car, g)
+local function alignment(car, g, tolMult, maxKmh)
+  tolMult, maxKmh = tolMult or 1, maxKmh or 1
   local d = car.position - g.pos
   local long = d:dot(g.look)
   local lat = d:dot(g.side)
   local cosA = clamp(car.look:dot(g.look), -1, 1)
   local angle = math.deg(math.acos(cosA))
-  local ok = math.abs(long) <= LONG_TOL and math.abs(lat) <= LAT_TOL
-    and angle <= ANGLE_TOL and car.speedKmh < 1
+  local ok = math.abs(long) <= LONG_TOL * tolMult and math.abs(lat) <= LAT_TOL * tolMult
+    and angle <= ANGLE_TOL * tolMult and car.speedKmh < maxKmh
   return ok, long, lat, angle, d:length()
 end
+
+-- (v2.16) ogni pilota calcola il PROPRIO allineamento con la posizione esatta
+-- della sua auto (non quella ricevuta via rete) e lo invia a tutti: cosi'
+-- tutti vedono lo stesso stato. Per le auto senza dati recenti si usa il
+-- calcolo locale con tolleranze piu' larghe (posizioni via rete meno precise).
+local remoteAlign = {}     -- [sessionID] = { ok, back, moving, long, lat, t }
+local alignEvent = ac.OnlineEvent({
+  ac.StructItem.key('vfrSemaforoAlign2'),
+  ok = ac.StructItem.byte(),
+  back = ac.StructItem.byte(),
+  moving = ac.StructItem.byte(),
+  long = ac.StructItem.float(),
+  lat = ac.StructItem.float(),
+}, function(sender, data)
+  if not sender then return end
+  local sid = sender.sessionID
+  if sid == nil and sender.index then
+    local c = ac.getCar(sender.index)
+    sid = c and c.sessionID
+  end
+  if sid == nil or sid == ac.getCar(0).sessionID then return end
+  remoteAlign[sid] = { ok = data.ok == 1, back = data.back == 1, moving = data.moving == 1,
+    long = data.long, lat = data.lat, t = os.clock() }
+end)
 
 -- ======= MESSAGGI DI RETE (sincronizzazione semaforo) =======
 local function onSequence(cmd, startAt, hold)
@@ -325,6 +355,21 @@ local function formationRank(car)
   return rank
 end
 
+-- stato di allineamento di un'auto: dato inviato dal pilota stesso se recente,
+-- altrimenti calcolo locale (tolleranze x1.5, velocita' < 3 km/h)
+local function carState(c, g, l)
+  if c.index == 0 then
+    local ok, long, lat = alignment(c, g)
+    return ok, l.back, long, lat, c.speedKmh >= 1
+  end
+  local r = remoteAlign[c.sessionID]
+  if r and os.clock() - r.t < 3 then
+    return r.ok, r.back or l.back, r.long, r.lat, r.moving
+  end
+  local ok, long, lat = alignment(c, g, 1.5, 3)
+  return ok, l.back, long, lat, c.speedKmh >= 3
+end
+
 -- conteggio piloti da attendere e piloti pronti
 local function gridStatus()
   local total, ready, anyBack, notAligned = 0, 0, false, {}
@@ -334,9 +379,9 @@ local function gridStatus()
     if g and c.isConnected and not c.isInPitlane then
       total = total + 1
       local l = laps[c.sessionID]
-      local ok = alignment(c, g)
-      if l.back then anyBack = true end
-      if l.back and ok then ready = ready + 1
+      local ok, back = carState(c, g, l)
+      if back then anyBack = true end
+      if back and ok then ready = ready + 1
       else notAligned[#notAligned + 1] = nameOf(c) end
     end
   end
@@ -351,11 +396,11 @@ local function notAlignedList()
     local g = c and grid[c.sessionID]
     if g and c.isConnected and not c.isInPitlane then
       local l = laps[c.sessionID]
-      local ok, long = alignment(c, g)
-      if not (l.back and ok) then
+      local ok, back, long, lat, moving = carState(c, g, l)
+      if not (back and ok) then
         local status
-        if not l.back then status = 'in giro'
-        elseif c.speedKmh >= 1 then status = 'in movimento'
+        if not back then status = 'in giro'
+        elseif moving then status = 'in movimento'
         elseif long < -LONG_TOL then status = string.format('indietro %.1f m', -long)
         elseif long > LONG_TOL then status = string.format('avanti %.1f m', long)
         else status = 'fuori linea' end
@@ -443,6 +488,18 @@ function script.update(dt)
       playSound(viaPlayer)
     end
     lastLit = 0
+  end
+
+  -- (v2.16) invio del proprio stato di allineamento a tutti
+  if (phase == 'formation' or phase == 'lights') and grid[me.sessionID] then
+    alignSendTimer = alignSendTimer - dt
+    if alignSendTimer <= 0 then
+      alignSendTimer = 0.4
+      local g, l = grid[me.sessionID], laps[me.sessionID]
+      local ok, long, lat = alignment(me, g)
+      alignEvent{ ok = ok and 1 or 0, back = l.back and 1 or 0, moving = me.speedKmh >= 1 and 1 or 0,
+        long = long, lat = lat }
+    end
   end
 
   if phase == 'formation' then
