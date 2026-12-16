@@ -1,5 +1,5 @@
 --[[
-  VFR SEMAFORO v2.17 - VFactor Racing
+  VFR SEMAFORO v2.18 - VFactor Racing
   Semaforo di partenza stile F1 per i server VFACTOR (script online CSP).
 
   NOVITA' 2.0 - GIRO DI FORMAZIONE
@@ -44,6 +44,9 @@
      cosi' contatore, elenco e avvio del semaforo usano lo stesso dato.
      (v2.17) Corretto un errore della 2.16 che impediva l'avvio dello script
      (campo del messaggio di rete chiamato "long", parola riservata).
+ 12) (v2.18) Semaforo dopo il giro di formazione affidabile per tutti: tempi
+     calcolati sull'orologio locale di ogni PC, messaggio di partenza inviato
+     3 volte, e partenza di riserva se il messaggio non arriva.
 
   NOTA: il giro di formazione viene contato da AC come giro di gara,
         quindi in ACSM impostate la gara con 1 giro in piu'.
@@ -160,13 +163,14 @@ local function elapsed() return -tts() end
 local phase = 'idle'       -- idle | pre | formation | lights | done
 local grid = {}            -- [sessionID] = { pos, look, side, slot, name }
 local laps = {}            -- [sessionID] = { left, half, back }
-local seq = nil            -- { startAt, hold } sequenza semaforo (tempo elapsed)
+local seq = nil            -- { nonce, startClock, hold } sequenza semaforo (orologio locale)
 local lastLit, goTimer, jumpStart, jumpReported = 0, 0, false, false
 local alignedSince, firstBackAt = nil, nil
 local myStopPos = nil
 local testTime = nil
 local debugOn = false
 local reportDone = false
+local formStartClock = 0
 local formGo = false      -- VIA del giro di formazione (solo per la scritta)
 local alignSendTimer = 0
 local penalty = nil        -- drive through: { lap0, served, inLane, stopped, expired, reason }
@@ -231,7 +235,11 @@ local alignEvent = ac.OnlineEvent({
 end)
 
 -- ======= MESSAGGI DI RETE (sincronizzazione semaforo) =======
-local function onSequence(cmd, startAt, hold)
+-- (v2.18) la sequenza delle luci usa il tempo LOCALE di ogni PC (os.clock):
+-- il messaggio dice "prima luce tra X secondi", non un orario di sessione,
+-- cosi' non dipende da differenze di orologio tra i piloti. Il messaggio viene
+-- inviato 3 volte (a 0, 0.5 e 1 s) per chi lo perde la prima volta.
+local function onSequence(cmd, nonce, delay, hold)
   if cmd == 2 then
     seq = nil
     lastLit = 0
@@ -239,32 +247,47 @@ local function onSequence(cmd, startAt, hold)
     alignedSince = nil
     return
   end
-  if seq and math.abs(seq.startAt - startAt) < 0.01 then return end
-  seq = { startAt = startAt, hold = hold }
+  if seq and seq.nonce == nonce then return end
+  if phase == 'done' then return end
+  seq = { nonce = nonce, startClock = os.clock() + math.max(0, delay), hold = hold }
   phase = 'lights'
   myStopPos = nil
   jumpStart, jumpReported = false, false
 end
 
 local seqEvent = ac.OnlineEvent({
-  ac.StructItem.key('vfrSemaforoSeq2'),
+  ac.StructItem.key('vfrSemaforoSeq3'),
   cmd = ac.StructItem.byte(),
-  startAt = ac.StructItem.float(),
+  nonce = ac.StructItem.float(),
+  delay = ac.StructItem.float(),
   hold = ac.StructItem.float(),
 }, function(sender, data)
-  onSequence(data.cmd, data.startAt, data.hold)
+  onSequence(data.cmd, data.nonce, data.delay, data.hold)
 end)
 
+local resend = nil   -- { nonce, hold, t0, count }
 local function broadcastStart()
-  local startAt = elapsed() + 3            -- 3 secondi di "PRONTI"
+  local nonce = math.random(1, 16000000)
   local hold = MIN_HOLD + math.random() * math.max(0, MAX_HOLD - MIN_HOLD)
-  seqEvent{ cmd = 1, startAt = startAt, hold = hold }
-  onSequence(1, startAt, hold)
+  seqEvent{ cmd = 1, nonce = nonce, delay = 3, hold = hold }   -- 3 secondi di "PRONTI"
+  onSequence(1, nonce, 3, hold)
+  resend = { nonce = nonce, hold = hold, t0 = os.clock(), count = 0 }
+end
+
+local function updateResend()
+  if not resend then return end
+  local el = os.clock() - resend.t0
+  if el >= 0.5 * (resend.count + 1) then
+    resend.count = resend.count + 1
+    seqEvent{ cmd = 1, nonce = resend.nonce, delay = 3 - el, hold = resend.hold }
+    if resend.count >= 2 then resend = nil end
+  end
 end
 
 local function broadcastAbort()
-  seqEvent{ cmd = 2, startAt = 0, hold = 0 }
-  onSequence(2, 0, 0)
+  resend = nil
+  seqEvent{ cmd = 2, nonce = 0, delay = 0, hold = 0 }
+  onSequence(2, 0, 0, 0)
 end
 
 -- il "master" e' il pilota connesso con lo slot server piu' basso:
@@ -441,6 +464,7 @@ function script.update(dt)
 
   local t = tts()
   local me = ac.getCar(0)
+  updateResend()
 
   -- drive through da scontare
   if penalty and phase == 'done' and not penalty.lap0 then penalty.lap0 = me.lapCount end
@@ -481,6 +505,7 @@ function script.update(dt)
   if phase == 'pre' then
     if FORMATION_LAP then
       phase = 'formation'
+      formStartClock = os.clock()
       goTimer = 2
       formGo = true
       playSound(viaPlayer)
@@ -511,7 +536,7 @@ function script.update(dt)
       local g = grid[me.sessionID]
       local l = laps[me.sessionID]
       local names = {}
-      if g and l and not l.back and not me.isInPitlane and elapsed() > 5 then
+      if g and l and not l.back and not me.isInPitlane and os.clock() - formStartClock > 5 then
         for i = 1, sim().carsCount - 1 do
           local c = ac.getCar(i)
           local gc = c and grid[c.sessionID]
@@ -537,22 +562,30 @@ function script.update(dt)
       end
     end
     local total, ready, anyBack = gridStatus()
-    if anyBack and not firstBackAt then firstBackAt = elapsed() end
+    local nowc = os.clock()
+    if anyBack and not firstBackAt then firstBackAt = nowc end
     local allOk = total > 0 and ready == total
-    if allOk then alignedSince = alignedSince or elapsed() else alignedSince = nil end
+    if allOk then alignedSince = alignedSince or nowc else alignedSince = nil end
 
-    if AUTO_START and amMaster() then
-      local timeout = firstBackAt and (elapsed() - firstBackAt) >= MAX_WAIT
-      if (alignedSince and elapsed() - alignedSince >= ALIGN_HOLD) or timeout then
-        broadcastStart()
+    if AUTO_START then
+      local waitedAligned = alignedSince and (nowc - alignedSince) or -1
+      local waitedBack = firstBackAt and (nowc - firstBackAt) or -1
+      if amMaster() then
+        if waitedAligned >= ALIGN_HOLD or waitedBack >= MAX_WAIT then broadcastStart() end
+      else
+        -- (v2.18) riserva: se il messaggio del "master" non arriva entro 4 s,
+        -- il semaforo parte comunque sul PC del pilota
+        if waitedAligned >= ALIGN_HOLD + 4 or waitedBack >= MAX_WAIT + 4 then
+          onSequence(1, -1, 0.5, (MIN_HOLD + MAX_HOLD) / 2)
+        end
       end
     end
 
   elseif phase == 'lights' and seq then
-    local outAt = seq.startAt + 5 + seq.hold          -- istante luci spente
-    local now = elapsed()
+    local outAt = seq.startClock + 5 + seq.hold       -- istante luci spente
+    local now = os.clock()
     local lit = 0
-    if now >= seq.startAt then lit = math.min(5, math.floor(now - seq.startAt) + 1) end
+    if now >= seq.startClock then lit = math.min(5, math.floor(now - seq.startClock) + 1) end
     if now >= outAt then lit = 0 end
     if lit > lastLit then playSound(beepPlayer) end
     lastLit = lit
@@ -562,7 +595,7 @@ function script.update(dt)
       -- riferimento: posizione dell'auto quando si accende la prima luce;
       -- se in quel momento non era ferma in griglia non viene controllata
       -- (e' gia' segnalata come non allineata)
-      if now >= seq.startAt and myStopPos == nil then
+      if now >= seq.startClock and myStopPos == nil then
         myStopPos = me.speedKmh < 2 and me.position:clone() or false
       end
       if myStopPos and (me.position - myStopPos):length() > 1.5 and me.speedKmh > 3 and not jumpStart then
@@ -669,7 +702,7 @@ local function displayState()
   end
 
   if phase == 'lights' and seq then
-    if elapsed() < seq.startAt then return 0, 'PRONTI...', C_WHITE end
+    if os.clock() < seq.startClock then return 0, 'PRONTI...', C_WHITE end
     return lastLit, 'PRONTI ALLA PARTENZA', C_WHITE
   end
   return nil
